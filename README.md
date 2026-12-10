@@ -1,109 +1,255 @@
-![vexp, an evaluation plug-in for Claude Code, Codex, and Gemini CLI, with an illustrated terminal showing a paired model comparison](docs/assets/readme-cover.webp)
+<div align="center">
 
-*Cover illustration. The [Quickstart](#quickstart) shows the runnable commands and actual demo results.*
+<img src="docs/assets/vexp-logo.png" width="120" alt="vexp logo">
 
-# A research workflow for coding agents
+# vibe-experiment
 
-**vibe-experiment** gives your coding agent a repeatable way to answer questions about LLMs
-and vision-language models. Set up your own benchmarks, prompts, and scoring rules once.
-Then ask Claude Code, Codex, or Gemini CLI whether a checkpoint helped, a shorter prompt
-hurt, or a model relies on the image.
+### Vibe-experiment. Don't vibe-engineer.
 
-The skill guides the agent from question to experiment. The `vexp` CLI runs it in your workspace,
-checks the results, and saves the comparison and changed cases in an experiment card that
-you or another agent can pick up later.
+**You asked your agent a five-minute question. It built an eval pipeline.**
 
-![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue)
-![Zero runtime dependencies](https://img.shields.io/badge/runtime%20dependencies-0-brightgreen)
-![MIT license](https://img.shields.io/badge/license-MIT-green)
+vexp is a plug-in for Claude Code, Codex and Gemini CLI that keeps LLM and MLLM experiments<br>
+small, reusable and verified in minutes, with your own benches and your own metrics.<br>
+**Build a personal bench around your own research questions, and test every idea on it in minutes.**
 
-[Quickstart](#quickstart) · [Agent workflow](#how-the-agent-runs-an-experiment) · [Bring your own benchmark](#bring-your-own-benchmark) · [Documentation](#documentation) · [中文](README.zh-CN.md)
+![python](https://img.shields.io/badge/python-3.11%2B-blue)
+![dependencies](https://img.shields.io/badge/dependencies-0-brightgreen)
+![license](https://img.shields.io/badge/license-MIT-green)
+![agents](https://img.shields.io/badge/agents-Claude%20Code%20%7C%20Codex%20%7C%20Gemini%20CLI-8A2BE2)
+![models](https://img.shields.io/badge/models-LLM%20%7C%20MLLM-orange)
 
-## Quickstart
+[What is this?](#-what-is-this) · [Sound familiar?](#-sound-familiar) · [What you get](#-what-you-get) · [How it's built](#-how-its-built) · [Get started](#-get-started) · [Your bench](#-your-bench-your-metric) · [Just ask](#-just-ask) · [FAQ](#-faq) · [中文](README.zh-CN.md)
 
-The example workspace comes with a toy benchmark and two mock models. It runs locally without a GPU
-or an API key.
+</div>
 
-```bash
-python -m pip install git+https://github.com/BbiHH/vibe-experiment
-vexp init my-lab --example
-cd my-lab
-vexp skill --install --dir .
-```
+<p align="center">
+<img src="docs/assets/readme-cover.jpg" width="900" alt="vexp: the eval plug-in for Claude Code, Codex and Gemini CLI"><br>
+<sub>Cover illustration; the commands in it are schematic. Real commands and real output: <a href="#-get-started">Get started</a>.</sub>
+</p>
 
-Use this prompt in a new agent session in `my-lab`.
+## 📖 What is this?
 
-> Does `mock-b` beat `mock-a` on the toy benchmark? Start with `quick` and move up to
-> `standard` if the comparison is inconclusive.
+**Who it's for.** Anyone who evaluates LLMs or multimodal LLMs (researchers, people training or
+fine-tuning models, people tuning prompts) and wants a coding agent to do the legwork.
 
-Here are the results from the bundled demo. Both models see the same questions in each run.
+**The problem.** Most days of model research are a string of small questions. Is the new checkpoint
+better? Did the fine-tune break math? Is the model actually looking at the image? Each one should take
+minutes. Hand one to a coding agent, though, and it treats it as a software project: a new data
+loader, a new prompt, a new answer parser, then the whole benchmark or 50 random samples, and finally
+two accuracies that can't be compared with yesterday's. You spend hours and quota, and you get a
+number you can't trust.
 
-| Frozen samples | `mock-a` | `mock-b` | B gained / lost | Exact McNemar p | Verdict |
-| --- | ---: | ---: | ---: | ---: | --- |
-| 32 (`quick`) | 65.6% | 84.4% | 9 / 3 | 0.146 | Not distinguishable at this budget |
-| 64 (`standard`) | 59.4% | 85.9% | 22 / 5 | 0.00151 | Clear difference |
+**What vexp does.** It gives the agent the research habits it is missing, in three parts:
 
-At 64 samples, B gains **26.6 percentage points**. The second run reuses the first 32 model
-outputs per model and evaluates only the next 32.
+1. **A skill** the agent reads: start small, compare on the same samples, report a verdict, and ask you
+   before changing anything that affects results.
+2. **A CLI with 25 verbs**, so each step is one command (`freeze`, `run`, `compare`, …), not new code.
+3. **A workspace layout**: benchmarks, models, frozen sample ids and experiment records in a small git
+   repo you own.
+
+**Your personal bench.** Public leaderboards rarely ask your question. With vexp you assemble your
+own bench for your research: pick the public benchmarks that matter to you, add your own probe sets
+(a JSONL file of the cases you care about), choose or write the metric, and write down how each one
+is evaluated. Freeze it once, and every new idea, prompt or checkpoint is a quick, paired test on the
+same samples, comparable with everything you ran before.
+
+**What you get back.** An answer in minutes from 32–128 frozen, representative samples. It says
+whether the difference is real or noise, and it leaves a record that you, a collaborator or another
+agent can pick up later.
 
 <details>
-<summary>Run the demo from the terminal</summary>
+<summary><b>For agents: the same thing as facts</b></summary>
 
-Run these commands from a fresh example workspace.
+```text
+name         vibe-experiment; CLI and Python package: vexp; Python >= 3.11, no dependencies
+purpose      small, repeatable, paired experiments on LLMs / MLLMs, run by a coding agent
+use when     the user asks a quick empirical question about a model, checkpoint, prompt,
+             condition or answer parser ("is B better than A?", "where does it fail?")
+not for      official benchmark numbers for a paper: use lm-eval, VLMEvalKit, OpenCompass
+bench        a JSONL file + benches/<name>.toml (prompt protocols, scorer, stratum keys)
+model        models/<name>.toml pointing at any OpenAI-compatible endpoint
+sample sets  frozen, nested: smoke (4) ⊂ quick (32) ⊂ standard (64) ⊂ validation (128), + holdout
+loop         freeze -> run -> check -> compare -> cases -> card / log
+outputs      PASS / WARN / FAIL checks; "clear difference" / "likely difference" /
+             "not distinguishable at this budget"; experiment cards in experiments/
+reuse        model outputs are cached; changing a scorer re-scores with zero model calls
+ask first    new benches, prompts or model settings; validation, holdout or full runs
+read next    `vexp skill` (the full rules), then the workspace's AGENTS.md
+```
+</details>
 
-```bash
-vexp freeze toy
-vexp run -b toy -m mock-a,mock-b -s quick
-vexp compare mock-a-quick mock-b-quick
+## 😩 Sound familiar?
 
-vexp run -b toy -m mock-a,mock-b -s standard
-vexp compare mock-a-standard mock-b-standard
-vexp card "Does mock-b beat mock-a on the toy benchmark?" mock-a-standard mock-b-standard
+| 😩 Your agent today | 😎 Your agent with vexp |
+|---|---|
+| Turns a quick question into an engineering project | Answers it in a few steps |
+| Burns your quota on plumbing | Spends it on your question |
+| Runs the whole benchmark for every idea | Starts small, scales up only when it matters |
+| Reports a number you can't trust | Tells you whether the difference is real |
+| Moves the goalposts between runs | Keeps every experiment fixed and comparable |
+| Mistakes broken plumbing for model behaviour | Keeps infrastructure problems apart from model failures |
+| Pays again for every change | Reuses every answer it already has |
+| Forgets everything by tomorrow | Picks up exactly where the last session stopped |
+| Leaves data, eval code and results scattered | Keeps them in one place you own |
+
+## ✨ What you get
+
+- 🧠 **Your intent, handed to your agent.** Claude Code, Codex and Gemini CLI work like researchers, not engineers.
+- 🪜 **Small first.** Frozen, representative sample sets; most ideas are settled on the smallest one.
+- ♻️ **Nothing paid for twice.** Answers are reused across runs, sample sizes and metric changes.
+- 🧰 **Your bench, your metric.** Any data, any scoring rule, no pipeline to build.
+- 📥 **Public benchmarks in one step.** Import from Hugging Face.
+- ⚖️ **Verdicts, not just numbers.** Every comparison says whether the difference is real.
+- 🛡️ **Honest by default.** Fixed samples, fixed settings, failures you can trust.
+- 📝 **Experiments that write themselves up.** Any agent or collaborator can continue.
+- 🖥️ **Laptop to GPU server.** The same workflow, local or remote.
+- 🖼️ **LLMs and multimodal LLMs.** Any OpenAI-compatible endpoint.
+- 🪶 **Zero dependencies.** Plain files in your own repo.
+
+## 🧱 How it's built
+
+```
+              you  ──►  your coding agent  (Claude Code · Codex · Gemini CLI)
+                                │
+                                │  vexp skill: how to run a quick, honest experiment
+                                ▼
+            ┌────────────────────── vexp  (framework) ──────────────────────┐
+            │  sample ladder · runner · answer reuse · verdicts · records   │
+            └───────────────┬───────────────────────────────┬───────────────┘
+                            ▼                               ▼
+              workspace  (your git repo)          storage  (per machine)
+              benches · models · metrics          datasets · images
+              frozen samples · experiments        every model answer
 ```
 
-The card records the runs, checks, paired verdict, and a per-category breakdown in `experiments/`.
+- **Framework**: generic, the same for everyone; it knows nothing about your project.
+- **Workspace**: everything specific to your research (benchmarks, models, prompts, your own
+  metrics and methods, experiment records), in a small git repo you own.
+- **Storage**: the big files, on whichever machine runs the models: laptop, GPU server or shared disk.
+
+Upgrade vexp without touching your project; move to a GPU server without changing your workflow.
+
+## ⚡ Get started
+
+Three commands, no GPU, no API key:
+
+```bash
+pip install git+https://github.com/BbiHH/vibe-experiment
+vexp init my-lab --example && cd my-lab     # a workspace with a toy bench and two mock models
+vexp skill --install                        # teach Claude Code, Codex and Gemini CLI how to use it
+```
+
+Now open `my-lab` in your agent and ask, in plain words:
+
+> **You:** Does mock-b beat mock-a on the toy bench?
+
+The agent runs a handful of commands (`freeze`, `run` on 32 samples, then 32 more, `compare`) and
+shows you this, the real output of the toy example:
+
+```
+| | B right | B wrong |
+|---|---|---|
+| A right | 33 | 5 (lost) |
+| A wrong | 22 (gained) | 4 |
+
+acc A 59.4%  ->  acc B 85.9%   (Δ +26.6 pts)
+exact McNemar p = 0.00151  ->  clear difference
+```
+
+Not *"85.9 vs 59.4"*, but **which samples flipped, and whether the difference is real.**
+
+**Your own benchmark and model?** Ask for that too:
+
+> **You:** Import MMLU-Pro from Hugging Face, and add our Qwen2.5-7B served at localhost:8000.
+
+```
+Agent:  vexp new-bench mmlu-pro --from hf:TIGER-Lab/MMLU-Pro --sample 500
+        [vexp] importing TIGER-Lab/MMLU-Pro (config default, split test)
+        imported 500 rows (0 images) to .../storage/datasets/mmlu-pro/test.jsonl
+        wrote benches/mmlu-pro.toml with guesses: id_key=question_id, stratum_key=category,
+              options_key=options, answer_key=answer, scorer=mcq_letter, balance_key=answer
+        vexp new-model Qwen/Qwen2.5-7B-Instruct
+
+        Before I freeze: the prompt is "{question} / Options / Answer with the option's letter only",
+        scored by option letter, stratified by category (14 subjects). OK?
+```
+
+The agent shows you the settings that change results and freezes the ladder once you say yes.
+A few minutes, once. vexp talks to any OpenAI-compatible endpoint, so serve the model with vLLM or
+SGLang (or use a hosted API) first.
+
+<details>
+<summary>What those two files look like</summary>
+
+```toml
+# models/qwen2.5-7b-instruct.toml   (any OpenAI-compatible endpoint: vLLM, SGLang, LMDeploy, APIs)
+kind = "openai"
+base_url = "http://localhost:8000/v1"
+model = "Qwen/Qwen2.5-7B-Instruct"
+api_key_env = "MY_API_KEY"            # the variable's NAME; keys never go in files
+temperature = 0.0
+```
+
+```toml
+# benches/mybench.toml
+data = "datasets/mybench/test.jsonl"  # under your storage, on whichever machine runs it
+stratum_key = "category"              # keep category shares in every rung
+group_key = "image_id"                # never split one image across rungs
+balance_key = "answer"                # keep gold-letter shares (multiple choice)
+image_key = "image"                   # multimodal: path(s) or URL(s); omit for text-only
+scorer = "mcq_letter"                 # mcq_letter | mmmu_mcq | anls | llm_judge | ... | your plugin
+
+[protocols.direct]
+prompt = "{question}\n{options}\nAnswer with the option's letter."
+
+[protocols.cot]
+prompt = "{question}\n{options}\nThink step by step, then end with \"Answer: <letter>\"."
+```
 
 </details>
 
-## How the agent runs an experiment
+## 💡 Why it works
 
-1. **Frame the question.** The skill asks the agent to specify a baseline, what will change,
-   and how to score the result. The agent reads the project's rules and uses `vexp confirm`
-   to record your approval of result-changing settings before runs above `smoke`.
-2. **Start small and reuse outputs.** `vexp freeze` writes nested sample manifests to the
-   workspace. The default ladder targets 4 (`smoke`), 32 (`quick`), 64 (`standard`), and
-   128 (`validation`) samples, plus a separate holdout. Expanding the sample size or changing
-   a scorer reuses cached outputs for the same model and input.
-3. **Inspect and record the evidence.** `vexp check` checks coverage and parsing. `vexp compare`
-   reports which cases improved or regressed on the common scored samples and gives a verdict
-   based on the exact McNemar test. `vexp cases` opens individual answers, and `vexp card` saves
-   the comparison for the next session.
+Coding agents are great at software engineering, and that is exactly the problem: given a research
+question, they build software. What they are missing is everything you meant but never said:
 
-Small splits are useful for diagnosing failures and finding large effects. Use the disjoint
-holdout to confirm a promising change and the full official protocol for scores you plan
-to publish. [Sampling and statistical details](docs/METHODOLOGY.md)
+| When you say *"quickly check whether the new checkpoint is better"*, you also mean… | What your agent does instead |
+|---|---|
+| a few dozen representative questions are enough to start | runs everything, or 50 random questions |
+| the same questions as last time, so results line up | draws new ones every session |
+| reuse the data, prompt and parser we already have | writes new ones |
+| don't pay twice for answers we already have | re-runs them |
+| compare paired, and tell me whether the difference is real | reports two accuracies |
+| write it down, so we can continue tomorrow | forgets it all |
 
-## Bring your own benchmark
+**vexp hands your unspoken intent to your agent.** It is a plug-in, not a new tool to learn: a skill,
+a small CLI and a workspace layout that strip the software engineering out of research experiments
+and leave the research. And it changes how the same compute gets spent:
 
-Build a set of benchmarks around your research questions. Import a Hugging Face dataset with
-`vexp new-bench --from` or start with your own JSONL probe set. A benchmark spec defines the
-prompt, data fields, and scorer. Store alternate prompts or input conditions as named **protocols**
-to compare them on the same samples.
+<p align="center">
+<img src="docs/assets/hero.svg" width="820" alt="The compute of one full benchmark run buys 90 quick experiments">
+</p>
 
-- **Models** can use OpenAI-compatible endpoints such as vLLM, SGLang, or a hosted API.
-- **Scorers** include multiple choice, exact match, numeric, ANLS, and an LLM judge. Register a
-  Python function for a custom metric.
-- **Multimodal conditions** can send one or more images. Use a protocol plugin to test a crop,
-  mask, or the same question with the image withheld.
+<p align="center"><b>Test 90 ideas for the price of one benchmark run.</b></p>
 
-The workspace keeps benchmark and model specs, sample manifests, and experiment records in
-plain files. Datasets and predictions live in storage on the run site. Use a local workspace
-or [run on a configured GPU server over SSH](docs/ARCHITECTURE.md#sites).
+### What vexp is not
 
-<details>
-<summary>Example custom scorer for a JSON probe</summary>
+- **Not a new harness.** It does not replace lm-eval, VLMEvalKit or OpenCompass. For the numbers in
+  your paper, use them; vexp is the daily loop of quick checks before that.
+- **Not a cage.** It does not limit what your model or your agent can do. When the research needs
+  code (a new condition, a parser, a model wrapper), your agent still writes it, as a plugin in your
+  workspace, and vexp runs it like any other.
+- **Not a platform.** No server, no database, no account: one pip package with zero dependencies,
+  and plain files in your own git repo.
 
-This probe checks whether the response contains a JSON object with the required keys.
+## 🧰 Your bench, your metric
+
+Public benchmarks rarely ask exactly your question. With vexp, **your own benchmark is a JSONL file
+and your own metric is a Python function.** Everything else (the frozen ladder, the runner, output
+reuse, paired verdicts, experiment cards) comes for free. Your agent writes ten lines, not a pipeline,
+and spends its tokens on your question.
+
+**Example: does our model really follow "reply with JSON only"?**
 
 ```jsonl
 {"id": "j1", "category": "nested", "question": "Give the user's name and age as JSON: Ana is 31.", "keys": ["name", "age"]}
@@ -141,45 +287,268 @@ def json_has_keys(response, sample, spec):
 ```
 
 ```bash
-vexp preview json-probe                       # inspect rendered prompts
-vexp confirm -b json-probe -m my-model --show  # review the evaluation settings
+vexp preview json-probe                     # see the prompts; the scorer self-check must pass
+vexp confirm -b json-probe -m my-model --show   # the settings that change results, for your yes
 vexp confirm -b json-probe -m my-model --said "looks right, go"
 vexp freeze json-probe
 vexp run -b json-probe -m my-model -s quick
 ```
 
-The preview can warn that its generic replies do not match this JSON scorer. Inspect a smoke
-run to check it against actual model responses.
+Tomorrow you decide that extra keys should count as a failure? Add a `json_exact_keys` scorer, switch
+`scorer` in the TOML and run the same command again: every existing output is re-scored, with
+**zero model calls**. A new metric costs you a function, not a rerun.
 
-To require an exact set of keys, register a stricter scorer and update the benchmark spec.
-After confirming the change, rerun the same command to score the cached answers with the new rule.
+A metric is any per-sample right/wrong rule: a regex, JSON validity, a length limit, a tool-call
+format, unit tests on generated code, a call to your own checker. Inputs can be text or images, and
+experimental conditions (hints, crops, system prompts) are protocols on the same frozen samples.
 
+<sub>This exact example runs in the test suite: `tests/test_own_bench.py`.</sub>
+
+## 💬 Just ask
+
+Each of these is one sentence to your agent. Expand to see what it runs for you.
+
+<details open>
+<summary><b>"Is the new checkpoint actually better, or is it noise?"</b></summary>
+
+```
+Agent:  vexp run -b mmlu-pro -m ckpt-old,ckpt-new -s quick
+        vexp compare mmlu-pro-direct-ckpt-old-quick mmlu-pro-direct-ckpt-new-quick
+          -> +6.2 pts (4 gained, 2 lost), not distinguishable at this budget (go up the ladder)
+        vexp run -b mmlu-pro -m ckpt-old,ckpt-new -s standard   # only the 32 new samples run
+        vexp compare mmlu-pro-direct-ckpt-old-standard mmlu-pro-direct-ckpt-new-standard
+          -> +12.5 pts (9 gained, 1 lost), McNemar p = 0.021, likely difference
+        vexp table --bench mmlu-pro --by-stratum
+
+Answer:  the new checkpoint is likely better (+12.5 pts on 64 paired samples).
+Where:   7 of the 9 gains are math and physics; law and history did not move.
+Next:    confirm once on the holdout? (needs your yes)
+```
+<sub>Illustrative session; the commands and verdict format are real.</sub>
 </details>
-
-## Documentation
-
-| I want to… | Read |
-| --- | --- |
-| Run a command or inspect its output | [Command reference](docs/COMMANDS.md) |
-| Set up a benchmark, scoring rule, or model | [Adding a benchmark](docs/ADDING_A_BENCH.md) |
-| See how the agent scopes and records an experiment | [Agent protocol](docs/AGENT_PROTOCOL.md) |
-| Understand the sample ladder and verdicts | [Methodology](docs/METHODOLOGY.md) |
-| Understand workspace and storage layout | [Architecture](docs/ARCHITECTURE.md) |
-| See how vexp fits alongside evaluation tools | [Comparison](docs/COMPARISON.md) |
-
-## Contributing
-
-Issues and pull requests are welcome. See the [roadmap](docs/ROADMAP.md) for planned work and
-the [contributor rules](AGENTS.md) for development conventions.
-
-vibe-experiment is released under the [MIT License](LICENSE). Imported benchmarks retain their
-own licenses.
-
-[Project logo (PNG)](docs/assets/vexp-logo.png)
 
 <details>
-<summary>Changelog</summary>
+<summary><b>"Did the fine-tune break anything?"</b></summary>
 
-0.1.0, first public version: agent skill (`vexp skill`), Hugging Face import (`new-bench --from`), experiment cards (`vexp card`), model-output reuse by input with re-scoring, `mcq_letter` accepts `(C)` / index / option-text golds and `options_key`, ladders (`ladder_v1`, `ladder_v2` with answer balancing), freeze / verify, reuse across rungs, protocols and plugins, OpenAI-compatible (text + images) and mock models, resumable runs, checks, paired comparison with exact McNemar, `--on <site>` ssh gateway, versioned agent rules (core rules v2: framework / workspace isolation, enforced confirmation, framing). Workspace contract: `vexp confirm` (record / tty / off) with `confirmed.toml` and `DECISIONS.md`, optional `[phases]` and `vexp gate`, `[plans]` and `run --plan`, `vexp prepare` (`@register_prepare`), `vexp preview`, `vexp manual` and `[method]`. Runner: `run_id_v2` (only what changes outputs: provenance, docs, other protocols and sampling parameters no longer change run ids; outputs are reused by input, so the new ids cost no model calls), the gold answer and `private_keys` never reach the model, automatic retries with recorded attempts, a per-run lock, workspace commit in run.json, `run --dry-run`. Extracted from binbench: official scorers (`mmlupro_regex`, `mmmu_mcq`, `mathvista`, `anls`), `llm_judge` with a verdict cache (the judge model's identity joins the run-identity hash only for benches with a `[judge]`; every other run id is unchanged), `max_per_group` (applied before the ladder is drawn; recorded in `report.json`), multi-file `data`, model `like`, cluster-bootstrap CI in `compare`, `empty_output` check. Fixes before release: `vexp freeze` now uses a bench's own `seed` (before, only `--seed` and `defaults.seed` counted, although `vexp confirm --show` displayed the bench value: benches that set `seed` get a different ladder when re-frozen); answer-bias check compares numbers by value; `vexp preview` fails a prompt that shows the gold answer; `vexp card` refuses smoke runs and notes unconfirmed ones; freeze warns on small data; `run --dry-run` names data changed after freeze. Core rules v3: every rule for running a project's experiments lives in the Project rules section of the workspace's `AGENTS.md` (agents write a lasting rule there on the researcher's yes and check each run against it; a project rule can tighten, never loosen, the core rules); a guided Experiment rules section in the template; `vexp rules --update` refreshes the core block and keeps project rules; `vexp doctor` reminds while project rules are empty.
-
+```bash
+vexp run -b mmlu-pro,gsm8k,mmmu -m base,finetuned -s quick   # a regression sweep in one command
+vexp table --split quick                                     # every accuracy with its 95% CI
+vexp compare gsm8k-direct-base-quick gsm8k-direct-finetuned-quick
+```
 </details>
+
+<details>
+<summary><b>"Where exactly does it fail? Is it the model or the parser?"</b></summary>
+
+```bash
+vexp table --bench mmlu-pro --by-stratum
+vexp cases mmlu-pro-direct-my-model-standard unparsed        # parser first
+vexp cases mmlu-pro-direct-my-model-standard wrong --stratum math -n 10
+# parser too strict? change the scorer in benches/mmlu-pro.toml, then:
+vexp run -b mmlu-pro -m my-model -s standard                 # re-scored, zero model calls
+```
+</details>
+
+<details>
+<summary><b>"Is the model even looking at the image?" (multimodal sanity check)</b></summary>
+
+A classic control: ask the same questions with the image removed. If accuracy barely drops, the
+model is answering from text priors. The condition is three lines in your workspace:
+
+```python
+# plugins/controls.py
+from vexp import register_protocol
+
+@register_protocol("no_image")
+def no_image(sample, prompt, spec):
+    return prompt, {"images": []}        # same prompt, image withheld
+```
+
+```toml
+# benches/mmmu.toml: one more condition on the same frozen samples
+[protocols.blind]
+prompt = "{question}\n{options}\nAnswer with the option's letter."
+transform = "no_image"
+```
+
+```bash
+vexp run -b mmmu -m my-vlm -p direct,blind -s standard
+vexp compare mmmu-direct-my-vlm-standard mmmu-blind-my-vlm-standard
+```
+</details>
+
+<details>
+<summary><b>"Run it on the GPU server while I sleep."</b></summary>
+
+```bash
+vexp --on gpu --detach run -b mmlu-pro,mmmu -m my-model -s validation   # tmux on the server, with a log
+vexp --on gpu wait <session>                                           # exit 3 = still running
+vexp fetch gpu <run-id>                                                # results back for table / compare
+```
+</details>
+
+<details>
+<summary><b>"Write this up, and pick up where Codex left off yesterday."</b></summary>
+
+```bash
+vexp card "Is the new checkpoint better?" mmlu-pro-direct-ckpt-old-standard mmlu-pro-direct-ckpt-new-standard
+# -> experiments/EXP-012-is-the-new-checkpoint-better.md: runs, paired verdicts, per-stratum deltas
+#    and a line in experiments/INDEX.md
+vexp log mmlu-pro-direct-ckpt-new-standard --append   # RUNLOG.md: command, commit, accuracy, checks
+vexp doctor                                           # sites, data, manifests, models, rules: PASS / WARN / FAIL
+```
+
+Every agent reads the same `AGENTS.md`, `RUNLOG.md`, `HANDOFF.md` and `experiments/INDEX.md`, so
+Claude, Codex, Gemini and you next week all continue from the same place.
+</details>
+
+Prefer typing? Every one of these works by hand: [docs/COMMANDS.md](docs/COMMANDS.md).
+
+## 🤖 What the skill teaches your agent
+
+- **Small first.** `smoke` to check the pipeline, `quick` to answer, climb only when the verdict says
+  *"not distinguishable"*. Model outputs are reused, so a rung costs only its new samples.
+- **Verdicts, not dumps.** It reads `clear difference` / `likely difference` /
+  `not distinguishable at this budget`, and PASS / WARN / FAIL checks, instead of pages of logs.
+- **Parser before model.** It looks at unparsed answers before blaming the model.
+- **Frames before it runs.** "Try a shorter prompt" becomes a question, a paired comparison, a bench
+  and a decision rule, shown to you in a few lines before anything runs, so the agent does not drift.
+- **Your project's rules, in one place.** "Always temperature 0", "base-7b is the control", "ask me
+  before 2000 API calls": say it once, the agent shows the line, writes it into the workspace's
+  `AGENTS.md` on your yes, and every agent checks each run against it.
+- **You decide what changes results, and it is enforced.** New benchmarks, prompts, scorers, judges,
+  sample sizes and model settings run only after `vexp confirm` records your yes in your own words
+  (or, in `tty` mode, only you can confirm, at a terminal). Routine runs don't ask again.
+- **Honest by default.** Frozen samples, paired comparisons, the holdout used once, no tweaking the
+  prompt until the treatment wins.
+- **Reports in five lines**, then writes an experiment card and a log entry, so the next session
+  starts where this one ended.
+
+Read it yourself: `vexp skill`. Full rules: [docs/AGENT_PROTOCOL.md](docs/AGENT_PROTOCOL.md).
+
+## 🎯 Why a 32-sample answer is worth trusting
+
+A random `--limit 100` proves nothing. vexp's small sets are built to mean something:
+
+- **Representative**: category shares (and answer-letter shares) kept in every rung; questions that
+  share an image or passage stay together.
+- **Frozen**: sample ids committed to git, so today and next week, you and your collaborator, compare
+  the same samples.
+- **Honest**: a 95% CI on every accuracy; paired comparisons that say *"not distinguishable"* when
+  that's the truth.
+- **Nested, with a holdout**: a rung costs only its new samples; a disjoint holdout confirms a finding
+  once.
+
+| rung | n | accuracy 95% CI | smallest paired Δ that can reach p<0.05 |
+|---|---|---|---|
+| quick | 32 | ±17.3 pts | 18.8 pts |
+| standard | 64 | ±12.2 pts | 9.4 pts |
+| validation | 128 | ±8.7 pts | 4.7 pts |
+
+## ⚖️ How it compares
+
+| | Eval harnesses<br><sub>lm-eval, lmms-eval, VLMEvalKit, OpenCompass</sub> | Notebook | Agent's own scripts | **vexp** |
+|---|:-:|:-:|:-:|:-:|
+| Set up a new experiment in minutes | ❌ | ✅ | ❌ | ✅ |
+| Answer in minutes | ❌ | ✅ | ❌ | ✅ |
+| Trustworthy on a small sample | ❌ | ❌ | ❌ | ✅ |
+| Comparable next week | ✅ | ❌ | ❌ | ✅ |
+| Cheap for an agent to drive | ❌ | ❌ | ❌ | ✅ |
+| Official numbers for a paper | ✅ | ❌ | ❌ | ❌ use a harness |
+
+vexp is the daily loop before the harness, not a replacement for it.
+
+## ❓ FAQ
+
+<details>
+<summary><b>Isn't 32 samples too few?</b></summary>
+
+To estimate a benchmark score precisely, yes, and vexp prints the CI on every number. To diagnose,
+it is often enough: a broken change, a parser bug or a large effect shows up at 32, and a wrong answer
+on a sample is a fact at any size. When the verdict is "not distinguishable", climb a rung and pay
+only for the new samples.
+</details>
+
+<details>
+<summary><b>Do I need a coding agent?</b></summary>
+
+No. Every verb works by hand. The design is what makes it cheap for an agent, but it is just as quick
+for a person.
+</details>
+
+<details>
+<summary><b>Which agents does the skill work with?</b></summary>
+
+Claude Code (`~/.claude/skills`), Codex and Gemini CLI (`~/.agents/skills`). Use `--dir .` to install
+it into one project only. Any other agent can read `vexp skill` or the workspace's `AGENTS.md`.
+</details>
+
+<details>
+<summary><b>What kinds of answers can it score?</b></summary>
+
+Multiple choice (`mcq_letter`: the gold may be a letter, `(C)`, an index or the option's text), exact
+match and numeric answers are built in, plus the official parsers of MMLU-Pro, MMMU and MathVista,
+ANLS for document VQA, and an LLM judge for open-ended answers (`scorer = "llm_judge"`, verdicts
+cached). Anything else is a scorer plugin of a few lines.
+</details>
+
+<details>
+<summary><b>Does it work for multimodal models?</b></summary>
+
+Yes. Set `image_key` in the bench spec: local images are sent inline and URLs passed through, to any
+OpenAI-compatible endpoint. Crops, masks and other visual conditions are protocol plugins.
+</details>
+
+<details>
+<summary><b>How is this different from tinyBenchmarks and other subset methods?</b></summary>
+
+Those pick items using many models' past results to estimate the full score. vexp uses only dataset
+labels, so it works on a benchmark released yesterday or one you built yourself, and it is designed
+for diagnosis and paired comparison. See [docs/COMPARISON.md](docs/COMPARISON.md).
+</details>
+
+<details>
+<summary><b>Where does my data go?</b></summary>
+
+Nowhere new. Datasets, weights and runs stay on your machines; the workspace repo holds only configs,
+sample ids and logs. vexp stores no benchmark data.
+</details>
+
+## 🗺️ Roadmap
+
+**v0.1 is early and improves in the open.** Working and tested today: Hugging Face import, freeze →
+run → check → compare → cases → card / log, output reuse and free re-scoring, text and image inputs,
+plugins, remote sites, the agent skill. Next, aimed at making setup even shorter:
+
+- [x] an agent skill for Claude Code, Codex and Gemini CLI (`vexp skill --install`)
+- [x] import a Hugging Face benchmark in one command (`vexp new-bench x --from hf:org/ds`)
+- [x] experiment cards and an experiment index (`vexp card`)
+- [x] change the parser without calling the model again
+- [ ] shareable bench recipes: someone already set up MMMU, so you don't have to
+- [ ] `--json` and a quiet mode on every verb
+- [ ] **personal probe sets**: your own prompts, growing from the failures you find
+- [x] LLM-judge scorer with a verdict cache, official parsers for MMLU-Pro / MMMU / MathVista / ANLS
+- [ ] model-server start/stop within a GPU budget
+- [ ] a measured comparison of the same agent with and without vexp (tokens, time, correctness)
+
+More in [docs/ROADMAP.md](docs/ROADMAP.md).
+
+<div align="center">
+
+**If vexp saves you one full benchmark run, give it a ⭐ and tell a labmate.**
+
+Ideas, issues and PRs are very welcome.
+
+</div>
+
+---
+
+<sub>
+
+**Docs:** [Methodology](docs/METHODOLOGY.md) · [Agent protocol](docs/AGENT_PROTOCOL.md) · [Architecture](docs/ARCHITECTURE.md) · [Commands](docs/COMMANDS.md) · [Adding a bench](docs/ADDING_A_BENCH.md) · [Comparison](docs/COMPARISON.md) · [Roadmap](docs/ROADMAP.md)
+
+**License:** MIT. Benchmarks keep their own licenses; vibe-experiment stores sample ids and your configs, never benchmark data.
+
+**Changelog:** 0.1.0, first public version: agent skill (`vexp skill`), Hugging Face import (`new-bench --from`), experiment cards (`vexp card`), model-output reuse by input with re-scoring, `mcq_letter` accepts `(C)` / index / option-text golds and `options_key`, ladders (`ladder_v1`, `ladder_v2` with answer balancing), freeze / verify, reuse across rungs, protocols and plugins, OpenAI-compatible (text + images) and mock models, resumable runs, checks, paired comparison with exact McNemar, `--on <site>` ssh gateway, versioned agent rules (core rules v2: framework / workspace isolation, enforced confirmation, framing). Workspace contract: `vexp confirm` (record / tty / off) with `confirmed.toml` and `DECISIONS.md`, optional `[phases]` and `vexp gate`, `[plans]` and `run --plan`, `vexp prepare` (`@register_prepare`), `vexp preview`, `vexp manual` and `[method]`. Runner: `run_id_v2` (only what changes outputs: provenance, docs, other protocols and sampling parameters no longer change run ids; outputs are reused by input, so the new ids cost no model calls), the gold answer and `private_keys` never reach the model, automatic retries with recorded attempts, a per-run lock, workspace commit in run.json, `run --dry-run`. Extracted from binbench: official scorers (`mmlupro_regex`, `mmmu_mcq`, `mathvista`, `anls`), `llm_judge` with a verdict cache (the judge model's identity joins the run-identity hash only for benches with a `[judge]`; every other run id is unchanged), `max_per_group` (applied before the ladder is drawn; recorded in `report.json`), multi-file `data`, model `like`, cluster-bootstrap CI in `compare`, `empty_output` check. Fixes before release: `vexp freeze` now uses a bench's own `seed` (before, only `--seed` and `defaults.seed` counted, although `vexp confirm --show` displayed the bench value: benches that set `seed` get a different ladder when re-frozen); answer-bias check compares numbers by value; `vexp preview` fails a prompt that shows the gold answer; `vexp card` refuses smoke runs and notes unconfirmed ones; freeze warns on small data; `run --dry-run` names data changed after freeze. Core rules v3: every rule for running a project's experiments lives in the Project rules section of the workspace's `AGENTS.md` (agents write a lasting rule there on the researcher's yes and check each run against it; a project rule can tighten, never loosen, the core rules); a guided Experiment rules section in the template; `vexp rules --update` refreshes the core block and keeps project rules; `vexp doctor` reminds while project rules are empty.
+
+</sub>

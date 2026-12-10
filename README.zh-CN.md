@@ -1,5 +1,7 @@
 <div align="center">
 
+<img src="docs/assets/vexp-logo.png" width="120" alt="vexp logo">
+
 # vibe-experiment
 
 ### 让 Agent 做实验，别让它做工程。
@@ -19,6 +21,11 @@ vexp 是 Claude Code、Codex、Gemini CLI 的外挂插件，让 LLM 和多模态
 [这是什么](#-这是什么) · [是不是很眼熟](#-是不是很眼熟) · [你能得到什么](#-你能得到什么) · [整体结构](#-整体结构) · [快速上手](#-快速上手) · [自己的 bench](#-自己的-bench自己的指标) · [直接问](#-直接问) · [常见问题](#-常见问题) · [English](README.md)
 
 </div>
+
+<p align="center">
+<img src="docs/assets/readme-cover.jpg" width="900" alt="vexp：Claude Code、Codex、Gemini CLI 的评测插件"><br>
+<sub>封面为示意图，图中命令是简化写法。真实命令和真实输出见<a href="#-快速上手">快速上手</a>。</sub>
+</p>
 
 ## 📖 这是什么？
 
