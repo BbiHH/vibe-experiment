@@ -13,7 +13,7 @@ import sys
 import time
 from pathlib import Path
 
-from . import __version__, analysis, benches, checks, config, manifests, models, records, remote, runner, scaffold, stats
+from . import __version__, analysis, benches, checks, config, confirm, manifests, manual, models, records, remote, runner, scaffold, stats
 from .io import read_json
 from .registry import load_plugins
 
@@ -95,19 +95,58 @@ def cmd_budgets(a):
           "standard/validation = smaller effects, holdout once to confirm, the full official bench for reported numbers.")
 
 
-def cmd_run(a):
-    ws = _ws(a)
-    rc = 0
+def _combos(ws, a):
     for b in _csv(a.bench):
         spec = benches.load_spec(ws, b)
         protos = _csv(a.protocol) if a.protocol else [benches.default_protocol(spec)]
         for p in protos:
             for m in _csv(a.model):
                 for s in _csv(a.split):
-                    out = runner.run(ws, b, m, s, p, a.concurrency)
-                    f = checks.check_run(ws, out)
-                    print(checks.render(f))
-                    rc = max(rc, 1 if checks.worst(f) == "FAIL" else 0)
+                    yield b, p, m, s
+
+
+def _apply_plan(ws, a):
+    if not a.plan:
+        if not (a.bench and a.model):
+            raise config.ConfigError("vexp run needs -b and -m (or --plan NAME)")
+        return
+    plans = ws.data.get("plans", {})
+    if a.plan not in plans:
+        raise config.ConfigError(f"no [plans.{a.plan}] in vexp.toml (have: {', '.join(plans) or 'none'})")
+    pl = plans[a.plan]
+    j = lambda v: ",".join(v) if isinstance(v, list) else v
+    a.bench = a.bench or j(pl.get("bench"))
+    a.model = a.model or j(pl.get("model"))
+    a.protocol = a.protocol or j(pl.get("protocol"))
+    a.split = a.split or j(pl.get("split")) or "quick"
+    if not (a.bench and a.model):
+        raise config.ConfigError(f"[plans.{a.plan}] needs bench and model")
+
+
+def cmd_run(a):
+    ws = _ws(a)
+    _apply_plan(ws, a)
+    a.split = a.split or "quick"
+    rc = 0
+    combos = list(_combos(ws, a))
+    if a.dry_run:
+        print("| run | samples | done | reusable | model calls | not confirmed |\n|---|---|---|---|---|---|")
+        total = 0
+        for b, p, m, s in combos:
+            pl = runner.plan(ws, b, m, s, p)
+            total += pl["model_calls"]
+            print(f"| {pl['run_id']} | {pl['n']} | {pl['done']} | {pl['reusable']} | {pl['model_calls']} | "
+                  f"{', '.join(pl['unconfirmed']) or '-'} |")
+        print(f"\n{len(combos)} run(s), {total} model call(s); nothing was run (--dry-run)")
+        return 0
+    for b, p, m, s in combos:
+        confirm.require(ws, b, p, m, s)  # check every combination before starting any
+        confirm.require_phase(ws, s)
+    for b, p, m, s in combos:
+        out = runner.run(ws, b, m, s, p, a.concurrency)
+        f = checks.check_run(ws, out)
+        print(checks.render(f))
+        rc = max(rc, 1 if checks.worst(f) == "FAIL" else 0)
     return rc
 
 
@@ -230,6 +269,120 @@ def cmd_new_model(a):
     print(f"wrote {scaffold.new_model(ws.root, a.name)}")
 
 
+def cmd_preview(a):
+    ws = _ws(a)
+    p = manual.preview(ws, a.bench, a.protocol, a.n)
+    print(manual.preview_text(p, a.width))
+    return 1 if "FAIL" in (p["render"]["level"], p["scorer_check"]["level"]) else 0
+
+
+def cmd_manual(a):
+    ws = _ws(a)
+    for b in _csv(a.bench) if a.bench else benches.bench_names(ws):
+        print(f"wrote {manual.write(ws, b)}")
+
+
+def cmd_confirm(a):
+    ws = _ws(a)
+    if a.list:
+        es = confirm.entries(ws)
+        print(f"confirmation mode: {confirm.mode(ws)}; {len(es)} confirmation(s) in {confirm.FILE}")
+        cur = {}
+        for b in benches.bench_names(ws):
+            spec = benches.load_spec(ws, b)
+            for p in benches.protocol_names(spec):
+                cur[("bench", b, p)] = confirm.bench_fingerprint(ws, spec, p)
+        for m in models.model_names(ws):
+            cur[("model", m, None)] = confirm.model_fingerprint(models.load_spec(ws, m))
+        for (k, n, p), fp in cur.items():
+            st = "confirmed" if confirm.is_confirmed(ws, k, n, fp, p) else (
+                "CHANGED since confirmed" if any(e.get("kind") == k and e.get("name") == n and e.get("protocol") == p
+                                                  for e in confirm.entries(ws)) else "not confirmed")
+            print(f"  {k:<6} {n + (' / ' + p if p else ''):<40} {st}")
+        return 0
+    if not (a.bench or a.model):
+        raise config.ConfigError("name what to confirm: -b BENCH [-p PROTOCOLS] and/or -m MODELS (or --list)")
+    objs = []
+    for b in _csv(a.bench or ""):
+        spec = benches.load_spec(ws, b)
+        for p in (_csv(a.protocol) if a.protocol else benches.protocol_names(spec)):
+            objs.append(("bench", b, p, confirm.bench_fingerprint(ws, spec, p), confirm.describe_bench(ws, b, p)))
+    for m in _csv(a.model or ""):
+        objs.append(("model", m, None, confirm.model_fingerprint(models.load_spec(ws, m)), confirm.describe_model(ws, m)))
+    lines = []
+    for k, n, p, fp, desc in objs:
+        state = "already confirmed" if confirm.is_confirmed(ws, k, n, fp, p) else "NOT confirmed"
+        lines += desc + [f"  status        {state} (fingerprint {fp})", ""]
+    mode = confirm.mode(ws)
+    if a.show or mode == "off":
+        print("\n".join(lines).rstrip())
+        if mode == "off":
+            print("\n[confirm] mode = off in vexp.toml: nothing to record")
+        return 0
+    if mode == "tty":
+        said = confirm.ask_tty(lines)
+        how = "tty"
+    else:
+        said = (a.said or "").strip()
+        if not said:
+            raise config.ConfigError("record mode needs the researcher's own words: "
+                                     "show them these values (--show), then pass --said \"<what they said>\"")
+        print("\n".join(lines).rstrip())
+        how = "record"
+    todo = [(k, n, p, fp) for k, n, p, fp, _ in objs if not confirm.is_confirmed(ws, k, n, fp, p)]
+    for k, n, p, fp in todo:
+        confirm.record(ws, k, n, fp, said, how, p)
+    print(f"\nrecorded {len(todo)} confirmation(s) in {confirm.FILE} and DECISIONS.md"
+          + (f" ({len(objs) - len(todo)} already confirmed)" if len(objs) > len(todo) else ""))
+
+
+def cmd_gate(a):
+    ws = _ws(a)
+    ph = confirm.phases(ws)
+    if ph is None:
+        print("no [phases] in vexp.toml: the project has no phases (optional; see docs/COMMANDS.md#gate)")
+        return 0
+    marks = [f"[{p}]" if p == ph["current"] else p for p in ph["order"]]
+    print("phases: " + " -> ".join(marks) + ("   (all passed)" if ph["current"] is None else ""))
+    print(f"results-grade runs ({', '.join(confirm.RESULT_SPLITS)}) allowed from phase {ph['results_from']!r}: "
+          + ("yes" if ph["index"] >= ph["results_index"] else "not yet"))
+    if a.action != "pass":
+        return 0
+    if ph["current"] is None:
+        raise config.ConfigError("every phase is already passed")
+    lines = [f"pass phase {ph['current']!r} and start "
+             + (repr(ph['order'][ph['index'] + 1]) if ph["index"] + 1 < len(ph["order"]) else "nothing (last phase)")]
+    mode = confirm.mode(ws)
+    if mode == "tty":
+        said, how = confirm.ask_tty(lines), "tty"
+    else:
+        said = (a.said or "").strip()
+        if mode == "record" and not said:
+            raise config.ConfigError("passing a phase is the researcher's call: pass --said \"<their words>\"")
+        said, how = said or "(confirmation off)", mode
+    confirm.record(ws, "gate", ph["current"], "phase", said, how)
+    print(f"passed {ph['current']!r}; recorded in {confirm.FILE} and DECISIONS.md")
+
+
+def cmd_prepare(a):
+    ws = _ws(a)
+    from .registry import PREPARERS
+    from .io import write_json
+    spec = benches.load_spec(ws, a.bench)
+    name = spec.get("prepare")
+    if not name:
+        raise config.ConfigError(f"benches/{a.bench}.toml has no `prepare = \"<step>\"` (a @register_prepare plugin)")
+    if name not in PREPARERS:
+        raise config.ConfigError(f"prepare step {name!r} not registered (add it in plugins/; have: {', '.join(sorted(PREPARERS)) or 'none'})")
+    info = PREPARERS[name](ws, spec, dict(spec.get("prepare_args", {}))) or {}
+    rows = len(benches.load_samples(ws, spec))
+    rec = {"bench": a.bench, "step": name, "args": spec.get("prepare_args", {}), "source": spec.get("source", {}),
+           "rows": rows, "site": ws.site.name, "when": dt.datetime.now().isoformat(timespec="seconds"), **info}
+    files = spec["data"] if isinstance(spec["data"], list) else [spec["data"]]
+    write_json(ws.resolve_data(files[0]).parent / f"PREPARED-{a.bench}.json", rec)
+    print(f"prepared {a.bench} with {name}: {rows} samples readable; record next to the data (PREPARED-{a.bench}.json)")
+
+
 def cmd_rules(a):
     print(scaffold.core_rules())
 
@@ -288,11 +441,13 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--seed", type=int)
     add("budgets", cmd_budgets, "what difference each ladder rung can see (CI half-widths)")
     p = add("run", cmd_run, "run bench x protocol x model x split (comma lists), resumable, then check")
-    p.add_argument("-b", "--bench", required=True)
-    p.add_argument("-m", "--model", required=True)
-    p.add_argument("-s", "--split", default="quick")
+    p.add_argument("-b", "--bench")
+    p.add_argument("-m", "--model")
+    p.add_argument("-s", "--split", help="default quick")
+    p.add_argument("--plan", help="take bench / model / protocol / split from [plans.NAME] in vexp.toml")
     p.add_argument("-p", "--protocol", help="default: the bench's default_protocol")
     p.add_argument("-j", "--concurrency", type=int)
+    p.add_argument("--dry-run", action="store_true", help="show run ids, reusable outputs, model calls and missing confirmations; run nothing")
     for name, fn, h in (("runs", cmd_runs, "list runs"), ("table", cmd_table, "results table with 95%% CIs")):
         p = add(name, fn, h)
         for k in ("bench", "model", "split", "protocol"):
@@ -333,6 +488,25 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--token-env", default="HF_TOKEN", help="NAME of the env var with a token for gated datasets")
     p = add("new-model", cmd_new_model, "write a model spec stub")
     p.add_argument("name")
+    p = add("prepare", cmd_prepare, "run a bench's registered prepare step (raw data -> JSONL in storage) and record it")
+    p.add_argument("bench")
+    p = add("gate", cmd_gate, "show the project phase and what it allows; `gate pass` moves on (the researcher's call)")
+    p.add_argument("action", nargs="?", choices=["pass"])
+    p.add_argument("--said", help="record mode: the researcher's own words")
+    p = add("preview", cmd_preview, "render a bench's prompts and check that its scorer accepts the gold answer")
+    p.add_argument("bench")
+    p.add_argument("-p", "--protocol")
+    p.add_argument("-n", type=int, default=3, help="prompts to show")
+    p.add_argument("--width", type=int, default=600)
+    p = add("manual", cmd_manual, "write or refresh benches/<name>.md, the bench's evaluation manual")
+    p.add_argument("bench", nargs="?", help="bench name(s), comma-separated; default: all")
+    p = add("confirm", cmd_confirm, "record the researcher's yes for settings that change results (benches x protocols, models)")
+    p.add_argument("-b", "--bench")
+    p.add_argument("-p", "--protocol", help="default: every protocol of the bench")
+    p.add_argument("-m", "--model")
+    p.add_argument("--said", help="record mode: the researcher's own words of approval")
+    p.add_argument("--show", action="store_true", help="print the key values to show the researcher; record nothing")
+    p.add_argument("--list", action="store_true", help="what is confirmed, changed since, or not confirmed")
     add("rules", cmd_rules, "print the current core agent-rules block for AGENTS.md")
     p = add("skill", cmd_skill, "print the agent skill (SKILL.md); --install copies it where Claude Code, Codex and Gemini CLI find it")
     p.add_argument("--install", action="store_true")
@@ -348,7 +522,7 @@ def parser() -> argparse.ArgumentParser:
 
 
 VERBS = ["init", "doctor", "list", "freeze", "budgets", "run", "runs", "table", "show", "cases", "compare",
-         "check", "log", "card", "new-bench", "new-model", "rules", "skill", "wait", "fetch"]
+         "check", "log", "card", "new-bench", "new-model", "prepare", "preview", "manual", "confirm", "gate", "rules", "skill", "wait", "fetch"]
 
 
 def main(argv: list[str] | None = None) -> int:

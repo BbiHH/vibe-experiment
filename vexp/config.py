@@ -121,6 +121,8 @@ def _site(name: str, raw: dict, root: Path) -> Site:
 
 
 def find_root(start: Path | None = None) -> Path:
+    if start is not None and (Path(start) / CONFIG_NAME).exists():  # an explicit workspace wins
+        return Path(start).resolve()
     env = os.environ.get("VEXP_WORKSPACE")
     if env:
         root = Path(env).expanduser()

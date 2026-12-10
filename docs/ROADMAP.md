@@ -34,12 +34,18 @@ one sitting, with their agent doing most of the work.
 - **A measured comparison**: the same research questions answered by the same agent with and without
   vexp, reporting tokens, wall time, tool calls and whether the conclusion was right.
 
+Shipped toward v0.2 (proposal `docs/design/v0.2-workspace-contract.md`): enforced confirmations
+(`vexp confirm`, `DECISIONS.md`), framework / workspace isolation in the core rules, optional
+`[phases]` with `vexp gate`, `[plans]`, `vexp prepare`, `vexp preview`, evaluation manuals
+(`vexp manual`, `[method]`), and a runner with `run_id_v2`, hidden gold, retries, locks and
+`--dry-run`. Still open from that proposal: `--repeats` (sampling several times per sample).
+
 ## Then (v0.3): analysis and records
 
 - **Failure tagging**: agents tag wrong cases with failure types; `table` reports counts per type
   with CIs, so "where does it fail" becomes a table instead of anecdotes.
-- **Experiment cards** (shipped in 0.1: `vexp card`): next, a `DECISIONS.md` for what the researcher
-  decided and when, linked from the cards.
+- **Experiment cards** (shipped in 0.1: `vexp card`; `DECISIONS.md` written by `vexp confirm`): next,
+  link each card to the decisions it depends on.
 - **Rescoring** (shipped in 0.1: outputs are reused by input and re-scored, judge verdicts cached).
 - **Job records and `query`**: one record per batch of runs, and a filter over samples that replaces
   ad-hoc scripts.

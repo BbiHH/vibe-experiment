@@ -19,6 +19,7 @@ from pathlib import Path
 SCORERS: dict = {}
 PROTOCOLS: dict = {}
 MODEL_KINDS: dict = {}
+PREPARERS: dict = {}
 _loaded: set = set()
 
 
@@ -36,6 +37,7 @@ def _reg(table: dict, kind: str):
 register_scorer = _reg(SCORERS, "scorer")
 register_protocol = _reg(PROTOCOLS, "protocol")
 register_model_kind = _reg(MODEL_KINDS, "model kind")
+register_prepare = _reg(PREPARERS, "prepare step")  # fn(ws, spec, args) -> {"rows": n, "files": [...], ...}
 
 
 def load_plugins(workspace_root: Path) -> list[str]:

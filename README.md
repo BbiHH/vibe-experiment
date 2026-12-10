@@ -273,6 +273,9 @@ def json_has_keys(response, sample, spec):
 ```
 
 ```bash
+vexp preview json-probe                     # see the prompts; the scorer self-check must pass
+vexp confirm -b json-probe -m my-model --show   # the settings that change results, for your yes
+vexp confirm -b json-probe -m my-model --said "looks right, go"
 vexp freeze json-probe
 vexp run -b json-probe -m my-model -s quick
 ```
@@ -394,8 +397,11 @@ Prefer typing? Every one of these works by hand: [docs/COMMANDS.md](docs/COMMAND
 - **Verdicts, not dumps.** It reads `clear difference` / `likely difference` /
   `not distinguishable at this budget`, and PASS / WARN / FAIL checks, instead of pages of logs.
 - **Parser before model.** It looks at unparsed answers before blaming the model.
-- **You decide what changes results.** New benchmarks, prompts, model settings and big runs need your
-  yes; routine runs don't.
+- **Frames before it runs.** "Try a shorter prompt" becomes a question, a paired comparison, a bench
+  and a decision rule, shown to you in a few lines before anything runs, so the agent does not drift.
+- **You decide what changes results, and it is enforced.** New benchmarks, prompts, scorers, judges,
+  sample sizes and model settings run only after `vexp confirm` records your yes in your own words
+  (or, in `tty` mode, only you can confirm, at a terminal). Routine runs don't ask again.
 - **Honest by default.** Frozen samples, paired comparisons, the holdout used once, no tweaking the
   prompt until the treatment wins.
 - **Reports in five lines**, then writes an experiment card and a log entry, so the next session
@@ -526,6 +532,6 @@ Ideas, issues and PRs are very welcome.
 
 **License:** MIT. Benchmarks keep their own licenses; vibe-experiment stores sample ids and your configs, never benchmark data.
 
-**Changelog:** 0.1.0, first public version: agent skill (`vexp skill`), Hugging Face import (`new-bench --from`), experiment cards (`vexp card`), model-output reuse by input with re-scoring, `mcq_letter` accepts `(C)` / index / option-text golds and `options_key`, ladders (`ladder_v1`, `ladder_v2` with answer balancing), freeze / verify, reuse across rungs, protocols and plugins, OpenAI-compatible (text + images) and mock models, resumable runs, checks, paired comparison with exact McNemar, `--on <site>` ssh gateway, versioned agent rules. Extracted from binbench: official scorers (`mmlupro_regex`, `mmmu_mcq`, `mathvista`, `anls`), `llm_judge` with a verdict cache (the judge model's identity joins the run-identity hash only for benches with a `[judge]`; every other run id is unchanged), `max_per_group` (applied before the ladder is drawn; recorded in `report.json`), multi-file `data`, model `like`, cluster-bootstrap CI in `compare`, `empty_output` check.
+**Changelog:** 0.1.0, first public version: agent skill (`vexp skill`), Hugging Face import (`new-bench --from`), experiment cards (`vexp card`), model-output reuse by input with re-scoring, `mcq_letter` accepts `(C)` / index / option-text golds and `options_key`, ladders (`ladder_v1`, `ladder_v2` with answer balancing), freeze / verify, reuse across rungs, protocols and plugins, OpenAI-compatible (text + images) and mock models, resumable runs, checks, paired comparison with exact McNemar, `--on <site>` ssh gateway, versioned agent rules (core rules v2: framework / workspace isolation, enforced confirmation, framing). Workspace contract: `vexp confirm` (record / tty / off) with `confirmed.toml` and `DECISIONS.md`, optional `[phases]` and `vexp gate`, `[plans]` and `run --plan`, `vexp prepare` (`@register_prepare`), `vexp preview`, `vexp manual` and `[method]`. Runner: `run_id_v2` (only what changes outputs: provenance, docs, other protocols and sampling parameters no longer change run ids; outputs are reused by input, so the new ids cost no model calls), the gold answer and `private_keys` never reach the model, automatic retries with recorded attempts, a per-run lock, workspace commit in run.json, `run --dry-run`. Extracted from binbench: official scorers (`mmlupro_regex`, `mmmu_mcq`, `mathvista`, `anls`), `llm_judge` with a verdict cache (the judge model's identity joins the run-identity hash only for benches with a `[judge]`; every other run id is unchanged), `max_per_group` (applied before the ladder is drawn; recorded in `report.json`), multi-file `data`, model `like`, cluster-bootstrap CI in `compare`, `empty_output` check.
 
 </sub>

@@ -25,6 +25,18 @@ holdout = 128
 concurrency = 8
 budgets = { smoke = 4, quick = 32, standard = 64, validation = 128 }
 
+[confirm]                     # who approves settings that change results (`vexp confirm`; runs above smoke need it)
+mode = "record"               # record: the agent records your words | tty: only you, typing at a terminal | off
+
+# [phases]                    # optional project phases; `vexp gate` shows and passes them (the researcher's call)
+# order = ["setup", "calibration", "main", "analysis"]
+# results_from = "main"       # validation / holdout / full runs wait for this phase
+
+# [plans.nightly]             # optional saved combinations: `vexp run --plan nightly`
+# bench = ["mmlu-pro", "mmmu"]
+# model = ["base", "ckpt-new"]
+# split = "standard"
+
 [checks]                      # thresholds for `vexp check` (WARN above these)
 max_unparsed_rate = 0.05
 max_truncated_rate = 0.02

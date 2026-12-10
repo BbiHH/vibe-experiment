@@ -56,7 +56,9 @@ def cap_bot(spec):
     def call(prompt, extra):
         CALLS["bot"] += 1
         i = int(extra["_sample"]["id"][1:])
-        return {"text": "<answer>" + (extra["_sample"]["city"].upper() if i % 3 else "Paris") + "</answer>"}
+        assert "city" not in extra["_sample"]  # the gold answer is never shown to the model
+        city = extra["_sample"]["country"].replace("land", "city")
+        return {"text": "<answer>" + (city.upper() if i % 3 else "Paris") + "</answer>"}
     return call
 
 @register_model_kind("fake_judge")
@@ -97,6 +99,7 @@ def _setup_judge(ws_dir):
     (ws_dir / "models/bot.toml").write_text('kind = "cap_bot"\nmodel = "bot"\n')
     (ws_dir / "models/judge.toml").write_text('kind = "fake_judge"\nmodel = "judge-v1"\n')
     assert cli.main(["freeze", "cap"]) == 0
+    assert cli.main(["confirm", "-b", "cap", "-m", "bot,judge", "--said", "ok (test)"]) == 0
     import sys
     return ws, sys.modules["vexp_plugin_judge_fakes"]
 
@@ -112,7 +115,8 @@ def test_llm_judge_scores_caches_and_survives_outage(ws_dir, monkeypatch):
 
     # same outputs re-scored under a changed bench spec: every verdict comes from the cache
     monkeypatch.setenv("VEXP_JUDGE_OFFLINE", "1")
-    (ws_dir / "benches/cap.toml").write_text(JUDGE_BENCH + 'note = "v2"\n')
+    (ws_dir / "benches/cap.toml").write_text(JUDGE_BENCH + 'answer_note = "v2"\n')
+    assert cli.main(["confirm", "-b", "cap", "--said", "ok (test)"]) == 0
     assert cli.main(["run", "-b", "cap", "-m", "bot", "-s", "quick"]) == 0
     assert fakes.CALLS["judge"] == judged
     monkeypatch.delenv("VEXP_JUDGE_OFFLINE")
@@ -137,10 +141,16 @@ def test_llm_judge_scores_caches_and_survives_outage(ws_dir, monkeypatch):
     assert runner.run_id_for(ws, "cap", "bot", "quick")[0] != before
 
 
-def test_run_ids_without_judge_are_unchanged():
-    spec, mspec = {"_hash": "h", "scorer": "mcq_letter"}, {"_identity": "m"}
-    old = stable_hash({"bench": "h", "protocol": "direct", "model": "m", "manifest": "x", "scorer": "mcq_letter"})[:10]
-    assert runner.run_identity(spec, "direct", mspec, "x") == old
+def test_run_id_v2_ignores_provenance_docs_and_other_protocols():
+    base = {"data": "d.jsonl", "scorer": "mcq_letter", "protocols": {"direct": {"prompt": "{q}"}, "cot": {"prompt": "a"}}}
+    m = {"_identity": "m"}
+    rid = runner.run_identity(base, "direct", m, "x")
+    for change in ({"source": {"license": "mit"}}, {"method": {"reference": "official"}}, {"budgets": {"quick": 16}},
+                   {"protocols": {"direct": {"prompt": "{q}"}, "cot": {"prompt": "b"}}}):
+        assert runner.run_identity({**base, **change}, "direct", m, "x") == rid, change
+    for change in ({"data": "e.jsonl"}, {"scorer": "exact_match"}, {"protocols": {"direct": {"prompt": "{q}!"}}}):
+        assert runner.run_identity({**base, **change}, "direct", m, "x") != rid, change
+    assert runner.run_identity(base, "direct", m, "x", "judge-id") != rid
 
 
 # ---------------------------------------------------------------- data, models, stats, checks
@@ -190,6 +200,7 @@ def test_compare_adds_cluster_ci_and_empty_check(ws_dir, capsys):
     toy = ws_dir / "benches/toy.toml"
     toy.write_text(toy.read_text().replace('data = "', 'group_key = "image_id"\ndata = "', 1))
     assert cli.main(["freeze", "toy", "--force"]) == 0
+    assert cli.main(["confirm", "-b", "toy", "--said", "ok (test)"]) == 0
     assert cli.main(["run", "-b", "toy", "-m", "mock-a,mock-b", "-s", "quick"]) == 0
     runs = sorted(r["run_id"] for r in analysis.all_runs(ws))
     capsys.readouterr()

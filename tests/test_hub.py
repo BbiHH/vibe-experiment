@@ -45,6 +45,7 @@ def test_import_freeze_and_run(ws_dir, monkeypatch, capsys):
     assert len(rows) == 120 and rows[0]["image"].startswith("datasets/probe/images/")
     assert (ws.site.storage / rows[0]["image"]).read_bytes() == PNG
     assert cli.main(["freeze", "probe"]) == 0
+    assert cli.main(["confirm", "-b", "probe", "--said", "ok (test)"]) == 0
     assert cli.main(["run", "-b", "probe", "-m", "mock-a", "-s", "quick"]) == 0
     assert "acc 0." in capsys.readouterr().out
 

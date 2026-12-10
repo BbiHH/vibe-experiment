@@ -17,7 +17,7 @@ from pathlib import Path
 from .config import ConfigError
 from .io import write_jsonl
 
-CORE_RULES_VERSION = 1
+CORE_RULES_VERSION = 2
 _TEMPLATE = resources.files("vexp") / "templates" / "workspace"
 _EXAMPLE_ONLY = {"benches/toy.toml", "models/mock-a.toml", "models/mock-b.toml"}
 
@@ -50,14 +50,30 @@ def init(target: Path, project: str | None = None, example: bool = False, storag
         dst.parent.mkdir(parents=True, exist_ok=True)
         dst.write_text(text)
         written.append(rel)
-    for d in ("manifests", "plugins", "experiments"):
+    for d in ("manifests", "plugins", "experiments", "benches", "models"):
         (target / d).mkdir(exist_ok=True)
     if example:
         st = Path(storage).expanduser() if storage else Path("storage")
         st = st if st.is_absolute() else target / st  # relative storage is relative to the workspace
         write_jsonl(st / "datasets" / "toy" / "data.jsonl", toy_dataset())
         written.append(f"{st}/datasets/toy/data.jsonl (storage)")
+        _confirm_example(target)
+        written.append("confirmed.toml (the toy bench and mock models, pre-confirmed for the demo)")
     return sorted(written)
+
+
+def _confirm_example(target: Path) -> None:
+    """The demo workspace is pre-confirmed so its 60-second tour runs; your own benches are not."""
+    from . import benches as benches_mod, config, confirm, models as models_mod
+    ws = config.load(target)
+    for b in benches_mod.bench_names(ws):
+        spec = benches_mod.load_spec(ws, b)
+        for p in benches_mod.protocol_names(spec):
+            confirm.record(ws, "bench", b, confirm.bench_fingerprint(ws, spec, p),
+                           "example workspace, pre-confirmed by `vexp init --example`", "init", p)
+    for m in models_mod.model_names(ws):
+        confirm.record(ws, "model", m, confirm.model_fingerprint(models_mod.load_spec(ws, m)),
+                       "example workspace, pre-confirmed by `vexp init --example`", "init")
 
 
 def toy_dataset(n: int = 400, seed: int = 7) -> list[dict]:
@@ -96,6 +112,11 @@ url = ""        # where the data comes from (required before results are reporte
 revision = ""   # commit / version you downloaded
 license = ""
 
+[method]        # the evaluation manual: which implementation this bench follows (shown at `vexp confirm`)
+reference = ""  # official | lmms-eval | vlmevalkit | lm-eval | own
+ref = ""        # repo@commit and file the prompt / parser come from
+deviations = [] # every deliberate difference from the reference, one string each
+
 [protocols.direct]
 prompt = """Question: {{question}}
 Options:
@@ -126,12 +147,25 @@ def _q(v) -> str:
     return json.dumps("" if v is None else str(v))  # a JSON string is a valid TOML basic string
 
 
+# (url fragment, method reference, where the parser comes from, built-in scorer)
+KNOWN_BENCHES = [
+    ("mmlu-pro", "official", "TIGER-AI-Lab/MMLU-Pro@f418b116 evaluate_from_local.py", "mmlupro_regex"),
+    ("mmmu", "official", "MMMU-Benchmark/MMMU@b26bdefc mmmu/utils/eval_utils.py", "mmmu_mcq"),
+    ("mathvista", "official", "lupantech/MathVista@24b14781 evaluation/calculate_score.py (no GPT extraction)", "mathvista"),
+    ("docvqa", "lmms-eval", "lmms-eval@4be7ee0e lmms_eval/api/metrics.py anls", "anls"),
+    ("infographic", "lmms-eval", "lmms-eval@4be7ee0e lmms_eval/api/metrics.py anls", "anls"),
+]
+
+
 def bench_from_import(ws_root: Path, name: str, imp: dict) -> Path:
     """benches/<name>.toml pre-filled from a `vexp.hub.import_split` result."""
     p = Path(ws_root) / "benches" / f"{name}.toml"
     if p.exists():
         raise ConfigError(f"{p} exists")
-    g = imp["guess"]
+    g = dict(imp["guess"])
+    known = next((k for k in KNOWN_BENCHES if k[0] in imp["url"].lower()), None)
+    if known:  # a benchmark vexp has the official parser for
+        g["scorer"] = known[3]
     q = "{" + (g["question_key"] or "question") + "}"
     if g["options_key"]:
         direct = f"{q}\nOptions:\n{{options}}\nAnswer with the option's letter only."
@@ -159,6 +193,10 @@ def bench_from_import(ws_root: Path, name: str, imp: dict) -> Path:
         'default_protocol = "direct"', "",
         "[source]", f"url = {_q(imp['url'])}", f"revision = {_q(imp['revision'])}", f"license = {_q(imp['license'])}",
         f"config = {_q(imp['config'])}", f"split = {_q(imp['split'])}", "",
+        "[method]        # the evaluation manual: which implementation this bench follows (shown at `vexp confirm`)",
+        f"reference = {_q(known[1] if known else '')}  # official | lmms-eval | vlmevalkit | lm-eval | own",
+        f"ref = {_q(known[2] if known else '')}",
+        "deviations = []", "",
         "[protocols.direct]", f"prompt = {_q(direct)}", "",
         "[protocols.cot]", f"prompt = {_q(cot)}", "",
     ]

@@ -18,6 +18,16 @@ workspace's AGENTS.md (template: `vexp/templates/workspace/AGENTS.md`).
    the docstring.
 7. Changing the core agent-rules block in the template bumps `CORE_RULES_VERSION` in `scaffold.py`
    and the marker in the template together.
+8. The framework is project-agnostic: no project's data, paths, bench names, hosts or decisions in
+   code, templates or docs. Project-specific behaviour belongs in a workspace's `plugins/` and
+   configs; the framework only offers the extension point.
+9. Grow by modular increments: a new capability is one module or registry entry + its config key +
+   a section in the docs + tests. Switched off (key absent), it changes no existing behaviour and no
+   existing run id; if it must change either, rule 5 applies.
+10. Anything extracted from a workspace project into the framework cites project, file and commit in
+    the docstring, like rule 6, and drops every project-specific default on the way.
+11. Settings that change results go through `confirm.py`: a new result-changing config key must be
+    part of a bench or model fingerprint, so changing it requires the researcher's yes again.
 
 ## Map
 - `vexp/config.py` sites, workspace, storage, write roots
@@ -28,5 +38,6 @@ workspace's AGENTS.md (template: `vexp/templates/workspace/AGENTS.md`).
 - `vexp/runner.py` run, resume, metrics; `vexp/stats.py` CIs and McNemar
 - `vexp/analysis.py` runs, table, cases, compare; `vexp/checks.py` run and workspace checks
 - `vexp/records.py` experiment cards and index; `vexp/hub.py` Hugging Face import (stdlib HTTP)
+- `vexp/confirm.py` researcher confirmations (fingerprints, modes, DECISIONS.md); `vexp/judge.py` LLM judge
 - `vexp/remote.py` `--on <site>` ssh gateway; `vexp/scaffold.py` init, stubs, agent skill; `vexp/cli.py` verbs
 - `vexp/templates/workspace/` what `vexp init` writes

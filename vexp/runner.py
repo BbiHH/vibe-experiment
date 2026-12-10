@@ -1,23 +1,37 @@
 """Run one (bench, protocol, model, split) and score it.
 
 Output: `<storage>/runs/<run_id>/`
-    predictions.jsonl   one record per sample (prompt hash, response, parsed, correct, status)
-    run.json            settings, identity hashes, metrics, timing
+    predictions.jsonl   one record per sample (prompt hash, response, parsed, correct, status, attempts)
+    run.json            settings, identity hashes, workspace commit, metrics, timing
 
-run_id = <bench>-<protocol>-<model>-<split>-<hash>, where the hash covers everything that changes
-outputs (bench spec, protocol, model identity, manifest checksum, scorer) and nothing that does not
-(concurrency, timeouts). Running the same command again resumes: finished samples are kept,
-infrastructure errors are retried. Errors are never scored; they are counted and reported.
+run_id = <bench>-<protocol>-<model>-<split>-<hash> (`run_id_v2`). The hash covers what changes one
+sample's output under this protocol (the bench's data, keys, scorer and judge, this protocol's prompt,
+the model identity, the judge identity, the manifest checksum) and nothing else: not provenance or
+documentation (`[source]`, `[method]`), not other protocols, not transport (concurrency, timeouts).
 
-Model outputs are reused, never paid for twice: before calling the model, vexp looks for an earlier
-answer from the same model identity to the exact same input (rendered prompt + images + system,
-`input_hash`) in any run of the workspace, and re-scores it with the current scorer, with
-`reused_from` set. So climbing the ladder runs only the new samples (`standard` after `quick` runs
-32, not 64), and changing a parser, scorer or answer key costs no model calls at all.
+Behaviour, the same for every workspace:
+- Confirmation: runs above `smoke` use only settings the researcher confirmed (`vexp confirm`).
+- No gold for the model: a model receives the sample without its answer and `private_keys`; only
+  `mock` models (and specs with `sees_gold = true`, for test doubles) get the gold. Protocol
+  transforms see the whole sample: a condition that uses gold information (an oracle crop) is a
+  deliberate, named protocol.
+- Retries: an infrastructure error is retried `retries` times (default 2) with backoff, every failed
+  attempt recorded; what still fails is an error, retried on the next run of the same command,
+  never scored, counted in every report.
+- Reuse: before calling the model, vexp looks for an earlier answer of the same model identity to the
+  exact same input (`input_hash`) in any run and re-scores it, so climbing the ladder runs only the
+  new samples and changing a scorer costs no model calls.
+- One process per run: a lock file stops a second agent from running the same run at the same time.
+- Provenance: run.json records the workspace git commit, whether it had uncommitted changes, and
+  the vexp version.
 """
 from __future__ import annotations
 
 import datetime as dt
+import json
+import os
+import socket
+import subprocess
 import threading
 import time
 import traceback
@@ -25,16 +39,18 @@ from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
-from . import __version__, benches, judge, manifests, models, stats
-from .config import Workspace
+from . import __version__, benches, confirm, judge, manifests, models, stats
+from .config import ConfigError, Workspace
 from .io import append_jsonl, read_json, read_jsonl, sha256_text, stable_hash, write_json, write_jsonl
 from .registry import SCORERS
 
+RUN_ID_ALGORITHM = "run_id_v2"
+
 
 def run_identity(spec: dict, protocol: str, mspec: dict, manifest_sha: str, judge_identity: str | None = None) -> str:
-    ident = {"bench": spec["_hash"], "protocol": protocol, "model": mspec["_identity"],
-             "manifest": manifest_sha, "scorer": spec["scorer"]}
-    if judge_identity:  # only benches with a [judge]: run ids of every other bench are unchanged
+    ident = {"algorithm": RUN_ID_ALGORITHM, "bench": benches.run_hash(spec, protocol), "protocol": protocol,
+             "model": mspec["_identity"], "manifest": manifest_sha, "scorer": spec["scorer"]}
+    if judge_identity:
         ident["judge"] = judge_identity
     return stable_hash(ident)[:10]
 
@@ -42,6 +58,8 @@ def run_identity(spec: dict, protocol: str, mspec: dict, manifest_sha: str, judg
 def run_id_for(ws: Workspace, bench: str, model: str, split: str, protocol: str | None = None) -> tuple[str, dict, dict, str]:
     spec = benches.load_spec(ws, bench)
     protocol = protocol or benches.default_protocol(spec)
+    if protocol not in spec["protocols"]:
+        raise ConfigError(f"bench {bench}: unknown protocol {protocol!r} (have: {', '.join(spec['protocols'])})")
     mspec = models.load_spec(ws, model)
     sha = manifests.checksum(ws, bench, split)
     rid = f"{bench}-{protocol}-{model}-{split}-{run_identity(spec, protocol, mspec, sha, judge.identity(ws, spec))}"
@@ -56,11 +74,12 @@ def metrics_of(preds: list[dict], n_total: int) -> dict:
     for p in ok:
         by[str(p.get("stratum"))][0] += p["correct"]
         by[str(p.get("stratum"))][1] += 1
+    graded = [p["score"] for p in ok if "score" in p]
     return {"n_total": n_total, "n_scored": len(ok), "n_error": sum(p.get("status") == "error" for p in preds),
             "n_missing": n_total - len(preds), "n_unparsed": sum(p.get("parse_status") == "unparsed" for p in ok),
             "correct": k, "accuracy": (k / len(ok)) if ok else None, "ci95": [lo, hi],
-            **({"mean_score": sum(p["score"] for p in ok if "score" in p) / sum("score" in p for p in ok)}
-               if any("score" in p for p in ok) else {}),
+            **({"mean_score": sum(graded) / len(graded)} if graded else {}),
+            "n_retried": sum(p.get("attempts", 1) > 1 for p in preds),
             "by_stratum": {s: {"correct": c, "n": n, "accuracy": c / n} for s, (c, n) in sorted(by.items())}}
 
 
@@ -95,14 +114,91 @@ def _reusable(ws: Workspace, out: Path, model_identity: str) -> dict[str, tuple[
     return found
 
 
+def workspace_git(ws: Workspace) -> dict:
+    def git(*args):
+        try:
+            r = subprocess.run(["git", *args], cwd=ws.root, capture_output=True, text=True, timeout=10)
+            return r.stdout.strip() if r.returncode == 0 else None
+        except (OSError, subprocess.SubprocessError):
+            return None
+    commit = git("rev-parse", "--short", "HEAD")
+    status = git("status", "--porcelain", "--untracked-files=no")
+    return {"commit": commit, "dirty": bool(status) if status is not None else None}
+
+
+# ------------------------------------------------------------------ one run at a time
+
+def _alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def _lock(out: Path) -> Path:
+    p = out / ".lock"
+    me = {"pid": os.getpid(), "host": socket.gethostname(), "since": dt.datetime.now().isoformat(timespec="seconds")}
+    for _ in range(2):
+        try:
+            fd = os.open(p, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+        except FileExistsError:
+            try:
+                other = json.loads(p.read_text())
+            except (OSError, ValueError):
+                other = {}
+            if other.get("host") == me["host"] and isinstance(other.get("pid"), int) and not _alive(other["pid"]):
+                p.unlink(missing_ok=True)  # stale lock of a process that is gone
+                continue
+            raise ConfigError(f"{out.name} is already being run (pid {other.get('pid')} on {other.get('host')} since "
+                              f"{other.get('since')}). Wait for it, or delete {p} if that process is gone.")
+        with os.fdopen(fd, "w") as fh:
+            json.dump(me, fh)
+        return p
+    raise ConfigError(f"could not lock {out.name}")
+
+
+# ------------------------------------------------------------------ planning (dry run)
+
+def plan(ws: Workspace, bench: str, model: str, split: str, protocol: str | None = None) -> dict:
+    """What `run` would do, without calling any model: run id, samples done / reusable / to call."""
+    rid, spec, mspec, protocol = run_id_for(ws, bench, model, split, protocol)
+    out = ws.runs_dir / rid
+    manifest = manifests.load(ws, bench, split)
+    done = {sid for sid, r in _latest(out / "predictions.jsonl").items() if r.get("status") == "ok"}
+    todo = [r for r in manifest if r["sample_id"] not in done]
+    reusable = 0
+    if todo:
+        by_id = {s["sample_id"]: s for s in benches.load_samples(ws, spec)}
+        pool = _reusable(ws, out, mspec["_identity"])
+        for row in todo:
+            reusable += input_hash(*benches.render(spec, protocol, by_id[row["sample_id"]], ws)) in pool
+    return {"run_id": rid, "exists": out.exists(), "n": len(manifest), "done": len(done), "reusable": reusable,
+            "model_calls": len(todo) - reusable, "unconfirmed": confirm.missing(ws, bench, protocol, model, split)}
+
+
+# ------------------------------------------------------------------ run
+
 def run(ws: Workspace, bench: str, model: str, split: str, protocol: str | None = None,
         concurrency: int | None = None, log=print) -> Path:
     rid, spec, mspec, protocol = run_id_for(ws, bench, model, split, protocol)
+    confirm.require(ws, bench, protocol, model, split)
+    confirm.require_phase(ws, split)
     jd = judge.setup(ws, spec)
     if jd:
         spec = {**spec, "_judge": jd}
     out = ws.runs_dir / rid
     out.mkdir(parents=True, exist_ok=True)
+    lock = _lock(out)
+    try:
+        return _run(ws, rid, out, bench, model, split, protocol, spec, mspec, jd, concurrency, log)
+    finally:
+        lock.unlink(missing_ok=True)
+
+
+def _run(ws, rid, out, bench, model, split, protocol, spec, mspec, jd, concurrency, log) -> Path:
     manifest = manifests.load(ws, bench, split)
     by_id = {s["sample_id"]: s for s in benches.load_samples(ws, spec)}
     missing = [r["sample_id"] for r in manifest if r["sample_id"] not in by_id]
@@ -130,7 +226,7 @@ def run(ws: Workspace, bench: str, model: str, split: str, protocol: str | None 
                 keep.append(row)
                 continue
             prev, src, how = hit
-            rec = {k: prev[k] for k in ("prompt_hash", "input_hash", "status", "response", "finish_reason", "usage")
+            rec = {k: prev[k] for k in ("prompt_hash", "input_hash", "response", "finish_reason", "usage", "attempts")
                    if k in prev}
             rec.update({"sample_id": s["sample_id"], "stratum": row.get("stratum"),
                         "gold": s.get(answer_key), "latency_s": 0.0, "reused_from": src})
@@ -148,6 +244,9 @@ def run(ws: Workspace, bench: str, model: str, split: str, protocol: str | None 
     note = f" ({reused} model outputs reused" + (f", {rescored} re-scored with the current scorer" if rescored else "") + ")" if reused else ""
     log(f"[vexp] {rid}: {len(manifest)} samples, {len(done)} done{note}, {len(todo)} to run")
     call = models.build(mspec)
+    sees_gold = mspec.get("kind") == "mock" or mspec.get("sees_gold") is True
+    retries = int(ws.defaults.get("retries", 2))
+    backoff = float(ws.defaults.get("retry_backoff_s", 2.0))
     lock = threading.Lock()
 
     def one(row: dict) -> dict:
@@ -155,12 +254,24 @@ def run(ws: Workspace, bench: str, model: str, split: str, protocol: str | None 
         prompt, extra = benches.render(spec, protocol, s, ws)
         rec = {"sample_id": s["sample_id"], "stratum": row.get("stratum"), "prompt_hash": sha256_text(prompt)[:16],
                "input_hash": input_hash(prompt, extra)}
+        private = {"_sample": s, "_gold": s.get(answer_key)} if sees_gold else {"_sample": benches.public_sample(spec, s)}
         t0 = time.time()
-        try:
-            res = call(prompt, {**extra, "_sample": s, "_gold": s.get(answer_key), "_spec": spec})
-        except Exception as e:  # infrastructure error: recorded, retried on resume, never scored
-            rec.update({"status": "error", "error": f"{type(e).__name__}: {e}",
-                        "trace": traceback.format_exc(limit=3)})
+        failures = []
+        res = None
+        for attempt in range(retries + 1):
+            try:
+                res = call(prompt, {**extra, **private, "_spec": spec})
+                break
+            except Exception as e:  # infrastructure error: retried with backoff, then recorded, never scored
+                failures.append(f"{type(e).__name__}: {e}")
+                tb = traceback.format_exc(limit=3)
+                if attempt < retries:
+                    time.sleep(min(backoff * 2 ** attempt, 30))
+        rec["attempts"] = len(failures) + (res is not None)
+        if failures:
+            rec["failed_attempts"] = failures
+        if res is None:
+            rec.update({"status": "error", "error": failures[-1], "trace": tb})
         else:
             rec.update({"response": res.get("text", ""), "gold": s.get(answer_key),
                         "finish_reason": res.get("finish_reason"), "usage": res.get("usage", {})})
@@ -185,11 +296,15 @@ def run(ws: Workspace, bench: str, model: str, split: str, protocol: str | None 
     final = [latest[r["sample_id"]] for r in manifest if r["sample_id"] in latest]
     write_jsonl(pred_path, final)  # compact: one record per sample, manifest order
     prev = read_json(out / "run.json") if (out / "run.json").exists() else {}
-    meta = {"run_id": rid, "bench": bench, "protocol": protocol, "model": model, "split": split,
+    meta = {"run_id": rid, "run_id_algorithm": RUN_ID_ALGORITHM, "bench": bench, "protocol": protocol,
+            "model": model, "split": split,
             "scorer": spec["scorer"], "manifest_sha256": manifests.checksum(ws, bench, split),
-            "bench_spec_hash": spec["_hash"], "model_identity": mspec["_identity"],
+            "bench_spec_hash": spec["_hash"], "bench_run_hash": benches.run_hash(spec, protocol),
+            "model_identity": mspec["_identity"],
             "model_spec": {k: v for k, v in mspec.items() if not k.startswith("_")},
-            "source": spec.get("source", {}), "site": ws.site.name, "vexp_version": __version__,
+            "source": spec.get("source", {}), "method": spec.get("method", {}), "site": ws.site.name,
+            "vexp_version": __version__, "workspace_git": workspace_git(ws),
+            "confirmed": not confirm.missing(ws, bench, protocol, model, "full"),  # smoke runs record it too
             **({"judge": {"model": jd["mspec"]["name"], "identity": jd["mspec"]["_identity"]}} if jd else {}),
             "started": prev.get("started", started),
             "finished": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"),

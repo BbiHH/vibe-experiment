@@ -249,6 +249,9 @@ def json_has_keys(response, sample, spec):
 ```
 
 ```bash
+vexp preview json-probe                     # 看渲染出的 prompt；评分器自检要通过
+vexp confirm -b json-probe -m my-model --show   # 会改变结果的设置，给你确认
+vexp confirm -b json-probe -m my-model --said "没问题，跑吧"
 vexp freeze json-probe
 vexp run -b json-probe -m my-model -s quick
 ```
@@ -362,7 +365,8 @@ vexp doctor                                           # site、数据、manifest
 - **先跑小的。** 用 `smoke` 检查流程，用 `quick` 回答问题，只有结论是"*分不出来*"时才升档。模型输出会被复用，升一档只为新增的题付费。
 - **看结论，不看日志。** 它读的是 `clear difference` / `likely difference` / `not distinguishable at this budget` 和 PASS / WARN / FAIL 检查，而不是一大段日志。
 - **先查解析器，再怪模型。** 它会先看解析失败的答案。
-- **会改变结果的事由你决定。** 新 benchmark、新 prompt、模型设置和大规模运行都要你同意；日常运行不用。
+- **先框定，再动手。** “试试短一点的 prompt”会先变成一个问题、一组配对比较、一个 bench 和一条判定规则，用几行给你看过再跑，Agent 不容易跑偏。
+- **会改变结果的事由你决定，而且命令强制执行。** 新 benchmark、prompt、评分器、判分模型、样本量和模型设置，要等 `vexp confirm` 用你的原话记下同意后才能跑（`tty` 模式下只有你本人在终端里能确认）；日常运行不再重复问。
 - **默认诚实。** 冻结样本、配对比较、holdout 只用一次、不为了让实验组赢而反复改 prompt。
 - **五行汇报**，然后写实验卡片和日志，下个会话从这里接着做。
 

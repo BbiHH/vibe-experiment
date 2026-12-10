@@ -64,11 +64,14 @@ def test_own_bench_and_metric(ws_dir, capsys):
     (ws_dir / "models/json-bot.toml").write_text('kind = "json_bot"\nmodel = "json-bot"\n')
 
     assert cli.main(["freeze", "json-probe"]) == 0
+    assert cli.main(["run", "-b", "json-probe", "-m", "json-bot", "-s", "quick"]) == 2   # not confirmed yet
+    assert cli.main(["confirm", "-b", "json-probe", "-m", "json-bot", "--said", "yes, go (test)"]) == 0
     assert cli.main(["run", "-b", "json-probe", "-m", "json-bot", "-s", "quick"]) == 0
     loose = capsys.readouterr().out
     assert "32 to run" in loose
     bench = ws_dir / "benches/json-probe.toml"
     bench.write_text(BENCH.replace('"json_has_keys"', '"json_exact_keys"'))
+    assert cli.main(["confirm", "-b", "json-probe", "--said", "use the strict metric (test)"]) == 0
     assert cli.main(["run", "-b", "json-probe", "-m", "json-bot", "-s", "quick"]) == 0
     strict = capsys.readouterr().out
     assert "32 re-scored with the current scorer" in strict and "0 to run" in strict

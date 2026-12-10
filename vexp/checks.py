@@ -142,10 +142,17 @@ def _benches(ws):
         except (ConfigError, ValueError) as e:
             out.append(Finding("benches", "FAIL", str(e)))
             continue
-        if ws.site.host is None and not ws.resolve_data(spec["data"]).exists():
-            out.append(Finding("benches", "WARN", f"{b}: data not on this site ({ws.resolve_data(spec['data'])})"))
+        files = spec["data"] if isinstance(spec["data"], list) else [spec["data"]]
+        absent = [str(ws.resolve_data(f)) for f in files if not ws.resolve_data(f).exists()]
+        if ws.site.host is None and absent:
+            out.append(Finding("benches", "WARN", f"{b}: data not on this site ({', '.join(absent)})"))
         elif not spec.get("source", {}).get("url"):
             out.append(Finding("benches", "WARN", f"{b}: [source] url is empty (cite where the data comes from)"))
+        if not spec.get("method", {}).get("reference"):
+            out.append(Finding("benches", "WARN", f"{b}: no [method] reference (which official or community "
+                               "implementation does it follow?)"))
+        elif not ws.path("benches", f"{b}.md").exists():
+            out.append(Finding("benches", "WARN", f"{b}: no evaluation manual (`vexp manual {b}`)"))
         probs = manifests.verify(ws, b)
         if probs and probs != [f"manifests/{b}: not frozen"]:
             out += [Finding("benches", "FAIL", p) for p in probs]
@@ -184,6 +191,35 @@ def _credentials(ws):
     if bad:
         return [Finding("credentials", "FAIL", "possible credentials in the workspace (remove them, use env vars)", sorted(set(bad)))]
     return [Finding("credentials", "PASS", "no credential-like files or strings")]
+
+
+@ws_check("confirmations")
+def _confirmations(ws):
+    from . import confirm
+    try:
+        mode = confirm.mode(ws)
+    except ConfigError as e:
+        return [Finding("confirmations", "FAIL", str(e))]
+    if mode == "off":
+        return [Finding("confirmations", "WARN", "[confirm] mode = off: settings that change results run without the researcher's yes")]
+    todo = []
+    for b in benches.bench_names(ws):
+        try:
+            spec = benches.load_spec(ws, b)
+        except ConfigError:
+            continue
+        todo += [f"{b}/{p}" for p in benches.protocol_names(spec)
+                 if not confirm.is_confirmed(ws, "bench", b, confirm.bench_fingerprint(ws, spec, p), p)]
+    for m in models.model_names(ws):
+        try:
+            if not confirm.is_confirmed(ws, "model", m, confirm.model_fingerprint(models.load_spec(ws, m))):
+                todo.append(m)
+        except ConfigError:
+            continue
+    if todo:
+        return [Finding("confirmations", "WARN", f"{len(todo)} not confirmed (only smoke runs allowed; "
+                        "`vexp confirm ... --show` lists the values to show the researcher)", todo)]
+    return [Finding("confirmations", "PASS", f"mode {mode}; every bench / protocol and model is confirmed")]
 
 
 @ws_check("agent_rules")

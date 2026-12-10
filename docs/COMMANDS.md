@@ -41,6 +41,16 @@ output is reused and re-scored with the current scorer (`reused_from` in the rec
 new run with zero model calls. Default split `quick`, default protocol
 the bench's `default_protocol`.
 
+Runs above `smoke` refuse to start until every bench x protocol and model they use (the judge model
+included) is confirmed (`vexp confirm`); all combinations are checked before any starts. Failed model
+calls are retried (`[defaults] retries`, default 2, with backoff) and every attempt is recorded. The
+model never receives the gold answer or the bench's `private_keys` (mock models excepted). A lock
+file keeps two processes from running the same run. `--dry-run` prints, per run, its id, samples
+already done, outputs reusable from other runs, the model calls it would make and what is not
+confirmed, and runs nothing. `--plan NAME` takes bench, model, protocol and split from
+`[plans.NAME]` in `vexp.toml` (flags given on the command line win). With `[phases]`, results-grade
+splits (`validation`, `holdout`, `full`) are refused before the phase named by `results_from`.
+
 ## `runs`
 `vexp runs [--bench B] [--model M] [--split S] [--protocol P]` — list runs with accuracy ± CI.
 
@@ -86,6 +96,46 @@ subset; `--token-env` names the env var holding a token for gated datasets.
 
 ## `new-model`
 `vexp new-model <org/name>` — write an OpenAI-compatible `models/<name>.toml` stub.
+
+## `prepare`
+`vexp prepare BENCH` — run the bench's `prepare = "<step>"`, a function registered in the workspace
+with `@register_prepare("<step>")` (`fn(ws, spec, args) -> dict`) that turns raw data into the JSONL
+the bench reads, with `prepare_args` from the spec. Afterwards the data must load; a record (step,
+args, source, row count, site, time) is written next to the data as `PREPARED-<bench>.json`. For
+Hugging Face datasets use `new-bench --from` instead.
+
+## `gate`
+`vexp gate [pass --said "<the researcher's words>"]` — with `[phases]` in `vexp.toml`
+(`order = [...]`, `results_from = "<phase>"`), print the phases with the current one marked and
+whether results-grade runs are allowed. `gate pass` ends the current phase; like `confirm`, it needs
+the researcher's words in `record` mode and a person at a terminal in `tty` mode, and is recorded in
+`confirmed.toml` and `DECISIONS.md`. Without `[phases]` there are no phases and nothing is gated.
+
+## `preview`
+`vexp preview BENCH [-p PROTOCOL] [-n 3]` — print a few rendered prompts (frozen `quick` order) with
+their gold answers, then two checks: every prompt renders (FAIL lists the samples that do not), and the
+scorer accepts a gold-shaped reply (`Answer: C`, `<answer>…</answer>`, the bare answer, …) on each
+sample (WARN lists the ones it rejects, usually a wrong `answer_key` or `options_key`). `llm_judge`
+is skipped: the judge is not called. Run it before `confirm` and `freeze`.
+
+## `manual`
+`vexp manual [BENCH,...]` — write or refresh `benches/<name>.md`, the bench's evaluation manual:
+source and license, the `[method]` reference and deviations, scorer and judge, keys, the frozen
+splits per stratum, every protocol's prompt, the preview checks and the runs so far. The generated
+part is rebuilt each time; the sections the researcher writes (what it measures, known issues) are
+kept. `vexp doctor` warns when a bench has no `[method]` reference or no manual.
+
+## `confirm`
+`vexp confirm -b BENCH [-p PROTOCOLS] -m MODELS (--show | --said "<the researcher's words>")` — record
+the researcher's yes for settings that change results. `--show` prints the key values (data, source,
+keys, sampling, scorer, prompt, judge, method reference, risks; or a model's identity settings and
+defaults) to put in front of the researcher, and records nothing. In `[confirm] mode = "record"`
+(default) `--said` records the confirmation with their own words in `confirmed.toml` and a line in
+`DECISIONS.md`; in `mode = "tty"` only a person at a terminal can confirm (they type `yes`); `off`
+disables confirmation. A confirmation is a fingerprint: change a confirmed setting and it no longer
+counts. `vexp confirm --list` shows what is confirmed, changed since, or not confirmed. Confirm in the
+local checkout and commit `confirmed.toml`: a remote site reads it from its own checkout of the
+workspace (`confirm` and `gate` do not run with `--on`).
 
 ## `rules`
 `vexp rules` — print the current core agent-rules block, to paste into an older `AGENTS.md`.

@@ -62,6 +62,27 @@ def load_spec(ws: Workspace, name: str) -> dict:
     return spec
 
 
+# Keys that never change one sample's output under one protocol: provenance, documentation, how the
+# ladder is drawn (captured by the manifest checksum instead) and the other protocols.
+NOT_IN_RUN_ID = ("name", "source", "method", "notes", "description", "prepare", "default_protocol", "protocols",
+                 "budgets", "holdout", "seed", "stratum_key", "group_key", "balance_key", "max_per_group")
+# Of those, what the researcher still decides (and confirms): sampling.
+SAMPLING_KEYS = ("budgets", "holdout", "seed", "stratum_key", "group_key", "balance_key", "max_per_group")
+
+
+def run_hash(spec: dict, protocol: str) -> str:
+    """run_id_v2: hash of what changes one sample's output under `protocol` (data, keys, scorer, judge,
+    this protocol's prompt / system / transform), not provenance, docs, sampling or other protocols."""
+    core = {k: v for k, v in spec.items() if not k.startswith("_") and k not in NOT_IN_RUN_ID}
+    return stable_hash({**core, "protocol": spec.get("protocols", {}).get(protocol)})
+
+
+def public_sample(spec: dict, sample: dict) -> dict:
+    """The sample as a model may see it: without the gold answer and any `private_keys`."""
+    hide = {spec.get("answer_key", "answer"), *spec.get("private_keys", [])}
+    return {k: v for k, v in sample.items() if k not in hide}
+
+
 def load_samples(ws: Workspace, spec: dict) -> list[dict]:
     """Samples of a bench. `data` is one JSONL file or a list of them (e.g. the Easy / Medium / Hard
     parts of one benchmark), read in order; ids must be unique across files."""

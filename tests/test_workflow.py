@@ -171,6 +171,10 @@ def test_changing_the_scorer_rescores_without_model_calls(ws_dir, monkeypatch):
     assert calls["n"] == 32
     bench = ws_dir / "benches" / "toy.toml"
     bench.write_text(bench.read_text().replace('scorer = "mcq_letter"', 'scorer = "says_a"'))
+    import pytest
+    with pytest.raises(config.ConfigError, match="not confirmed"):   # a new scorer changes results
+        runner.run(ws, "toy", "mock-a", "quick", log=lambda *_: None)
+    assert cli.main(["confirm", "-b", "toy", "-p", "direct", "--said", "try says_a (test)"]) == 0
     lines = []
     second = runner.run(ws, "toy", "mock-a", "quick", log=lines.append)
     assert second != first and calls["n"] == 32                  # new run, zero model calls
