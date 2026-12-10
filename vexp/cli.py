@@ -77,7 +77,15 @@ def cmd_freeze(a):
         print(f"froze {b}: {rep['algorithm']} seed={rep['seed']} pool={rep['pool']}")
         for s, v in rep["splits"].items():
             short = f"  (short by {v['shortfall']})" if v["shortfall"] else ""
-            print(f"  {s:<11} {v['actual']:>6}{short}   {json.dumps(v['by_stratum'])[:100]}")
+            strata = "" if list(v["by_stratum"]) in (["None"], []) else json.dumps(v["by_stratum"])[:100]
+            print(f"  {s:<11} {v['actual']:>6}{short}   {strata}")
+        sp = rep["splits"]
+        if "holdout" in sp and sp["holdout"]["actual"] == 0:
+            print("WARN  holdout is empty: the data is too small for a held-out confirmation; "
+                  "lower `holdout` or the budgets in the bench spec")
+        same = [s for s, v in sp.items() if s not in ("holdout", "full") and v["actual"] == sp.get("full", {}).get("actual")]
+        if len(same) > 1:
+            print(f"WARN  {', '.join(same)} are all the whole pool: climbing these rungs adds no samples")
     print("commit manifests/ to the workspace repo: they define what every later run is compared on.")
 
 
@@ -256,10 +264,15 @@ def cmd_new_bench(a):
         from . import hub
         imp = hub.import_split(ws.site.storage, a.name, a.source, a.config, a.split, a.sample, token_env=a.token_env)
         path = scaffold.bench_from_import(ws.root, a.name, imp)
-        g = imp["guess"]
+        import tomllib
+        written = tomllib.loads(path.read_text())
+        g = {**imp["guess"], "scorer": written.get("scorer")}
+        ref = written.get("method", {}).get("reference")
         print(f"imported {imp['rows']} rows ({imp['images']} images) to {imp['data_path']}")
-        print(f"wrote {path} with guesses: " + ", ".join(f"{k}={v}" for k, v in g.items() if v))
-        print(f"confirm the keys, prompts and scorer (they change results), then `vexp freeze {a.name}`")
+        print(f"wrote {path} with guesses: " + ", ".join(f"{k}={v}" for k, v in g.items() if v)
+              + (f" (official parser, [method] reference = {ref})" if ref else ""))
+        print(f"next: `vexp preview {a.name}`, then show the user `vexp confirm -b {a.name} --show` "
+              f"(keys, prompts and scorer change results), then `vexp freeze {a.name}`")
         return 0
     print(f"wrote {scaffold.new_bench(ws.root, a.name)}; fill it in, put the data under storage, then `vexp freeze {a.name}`")
 
@@ -384,7 +397,14 @@ def cmd_prepare(a):
 
 
 def cmd_rules(a):
-    print(scaffold.core_rules())
+    if not a.update:
+        print(scaffold.core_rules())
+        return 0
+    p = _ws(a).path("AGENTS.md")
+    status = scaffold.update_core_rules(p)
+    print(f"{status:<8} core rules v{scaffold.CORE_RULES_VERSION} in {p}; project rules kept as they were")
+    if status == "updated":
+        print("review the diff and commit AGENTS.md")
 
 
 def cmd_skill(a):
@@ -507,7 +527,8 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--said", help="record mode: the researcher's own words of approval")
     p.add_argument("--show", action="store_true", help="print the key values to show the researcher; record nothing")
     p.add_argument("--list", action="store_true", help="what is confirmed, changed since, or not confirmed")
-    add("rules", cmd_rules, "print the current core agent-rules block for AGENTS.md")
+    p = add("rules", cmd_rules, "print the current core agent-rules block; --update rewrites it in AGENTS.md")
+    p.add_argument("--update", action="store_true", help="replace the core block in this workspace's AGENTS.md, keep the project rules")
     p = add("skill", cmd_skill, "print the agent skill (SKILL.md); --install copies it where Claude Code, Codex and Gemini CLI find it")
     p.add_argument("--install", action="store_true")
     p.add_argument("--agents", default="claude,codex,gemini", help="comma list of claude, codex, gemini")

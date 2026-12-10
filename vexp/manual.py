@@ -79,8 +79,15 @@ def preview(ws: Workspace, bench: str, protocol: str | None = None, n: int = 3, 
                           "(fine for unusual formats; otherwise check answer_key / options_key)", "samples": rejected[:8]}
         else:
             self_check = {"level": "PASS", "message": f"scorer accepts a gold-shaped reply on {tried}/{tried} samples"}
-    render = ({"level": "FAIL", "message": f"{len(render_fail)} samples do not render", "samples": render_fail[:5]}
-              if render_fail else {"level": "PASS", "message": f"{min(check, len(samples))} prompts render"})
+    p = spec["protocols"][protocol]
+    hidden = [k for k in (spec.get("answer_key", "answer"), *spec.get("private_keys", []))
+              if "{" + k + "}" in p.get("prompt", "") + p.get("system", "")]
+    if hidden:
+        render = {"level": "FAIL", "message": f"the prompt shows the gold answer or a private field: {', '.join(hidden)}"}
+    elif render_fail:
+        render = {"level": "FAIL", "message": f"{len(render_fail)} samples do not render", "samples": render_fail[:5]}
+    else:
+        render = {"level": "PASS", "message": f"{min(check, len(samples))} prompts render"}
     return {"bench": bench, "protocol": protocol, "examples": shown, "render": render, "scorer_check": self_check}
 
 

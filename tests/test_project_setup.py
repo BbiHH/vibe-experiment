@@ -85,3 +85,24 @@ def test_manual_keeps_the_researchers_part(ws_dir):
     md.write_text(text.replace("<!-- One paragraph, written by the researcher", "Arithmetic sanity bench.\n<!--"))
     cli.main(["manual", "toy"])
     assert "Arithmetic sanity bench." in md.read_text()
+
+
+def test_rules_update_keeps_project_rules_and_doctor_prompts(ws_dir, capsys):
+    from vexp import scaffold
+    p = ws_dir / "AGENTS.md"
+    cli.main(["doctor"])
+    assert "project rules still empty" in capsys.readouterr().out
+    text = p.read_text().replace(f"vexp:core-rules v{scaffold.CORE_RULES_VERSION}", "vexp:core-rules v1")
+    text = text.replace("### Experiment rules\n", "### Experiment rules\n- Decoding: temperature 0 everywhere.\n")
+    p.write_text(text)
+    cli.main(["doctor"])
+    assert "rules --update" in capsys.readouterr().out
+    assert cli.main(["rules", "--update"]) == 0
+    new = p.read_text()
+    assert f"vexp:core-rules v{scaffold.CORE_RULES_VERSION}" in new and "temperature 0 everywhere" in new
+    assert scaffold.project_rules(new) == ["- Decoding: temperature 0 everywhere."]
+    capsys.readouterr()
+    cli.main(["doctor"])
+    assert "1 project rule line(s)" in capsys.readouterr().out
+    cli.main(["rules", "--update"])
+    assert capsys.readouterr().out.startswith("current")

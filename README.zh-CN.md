@@ -369,6 +369,7 @@ vexp doctor                                           # site、数据、manifest
 - **看结论，不看日志。** 它读的是 `clear difference` / `likely difference` / `not distinguishable at this budget` 和 PASS / WARN / FAIL 检查，而不是一大段日志。
 - **先查解析器，再怪模型。** 它会先看解析失败的答案。
 - **先框定，再动手。** “试试短一点的 prompt”会先变成一个问题、一组配对比较、一个 bench 和一条判定规则，用几行给你看过再跑，Agent 不容易跑偏。
+- **项目规则集中放在一处。** “一律 temperature 0”“对照组固定用 base-7b”“API 调用超过 2000 次先问我”：说一次，Agent 把这一行给你看，你同意后写进工作区的 `AGENTS.md`，之后每个 Agent 跑实验前都对照它检查。
 - **会改变结果的事由你决定，而且命令强制执行。** 新 benchmark、prompt、评分器、判分模型、样本量和模型设置，要等 `vexp confirm` 用你的原话记下同意后才能跑（`tty` 模式下只有你本人在终端里能确认）；日常运行不再重复问。
 - **默认诚实。** 冻结样本、配对比较、holdout 只用一次、不为了让实验组赢而反复改 prompt。
 - **五行汇报**，然后写实验卡片和日志，下个会话从这里接着做。

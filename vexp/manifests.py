@@ -28,7 +28,7 @@ def freeze(ws: Workspace, bench: str, force: bool = False, seed: int | None = No
     if (d / "SHA256SUMS").exists() and not force:
         raise ConfigError(f"manifests/{bench} is already frozen; pass --force to rebuild (changes every later comparison)")
     samples = benches.load_samples(ws, spec)
-    seed = ws.seed if seed is None else seed
+    seed = int(spec.get("seed", ws.seed)) if seed is None else seed  # --seed > bench `seed` > workspace default
     samples, capped = cap_per_group(samples, spec.get("group_key"), spec.get("max_per_group"), seed)
     budgets = dict(spec.get("budgets", ws.budgets))
     holdout = int(spec.get("holdout", ws.holdout))

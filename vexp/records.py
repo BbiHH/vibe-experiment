@@ -16,7 +16,7 @@ import re
 from pathlib import Path
 
 from . import analysis, checks
-from .config import Workspace
+from .config import ConfigError, Workspace
 from .io import read_json
 
 INDEX_HEAD = "# Experiments\n\n| id | date | question | result |\n|---|---|---|---|\n"
@@ -48,6 +48,9 @@ def card(ws: Workspace, title: str, refs: list[str], commit: str = "?", who: str
     eid = next_id(exp_dir)
     dirs = [analysis.resolve(ws, r) for r in refs]
     runs = [read_json(d / "run.json") for d in dirs]
+    smoke = [r["run_id"] for r in runs if r.get("split") == "smoke"]
+    if smoke:
+        raise ConfigError(f"smoke runs only check the pipeline and are not results: {', '.join(smoke)}")
     today = dt.date.today().isoformat()
 
     lines = [f"# {eid} — {title}", "",
@@ -59,6 +62,9 @@ def card(ws: Workspace, title: str, refs: list[str], commit: str = "?", who: str
         m = r["metrics"]
         lines.append(f"| `{r['run_id']}` | {analysis.fmt_acc(m)} | {m['n_scored']}/{m['n_total']} | "
                      f"{m['n_unparsed']} | {checks.worst(checks.check_run(ws, d))} |")
+    unconf = [r["run_id"] for r in runs if r.get("confirmed") is False]
+    if unconf:
+        lines += ["", f"**Caveat:** run with settings the researcher had not confirmed: {', '.join(unconf)}"]
 
     results = []
     for d, r in zip(dirs[1:], runs[1:]):

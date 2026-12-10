@@ -89,14 +89,23 @@ def _truncated(ws, meta, preds):
     return Finding("truncated", lvl, f"{len(bad)} hit max_tokens ({100 * rate:.1f}%)", bad)
 
 
+def _answer_key(v) -> str:
+    """Compare answers as the scorer would: 94, "94" and 94.0 are the same answer."""
+    try:
+        f = float(str(v).replace(",", ""))
+        return str(int(f)) if f.is_integer() else repr(f)
+    except (TypeError, ValueError):
+        return str(v)
+
+
 @run_check("answer_bias")
 def _answer_bias(ws, meta, preds):
-    parsed = [str(p["parsed"]) for p in preds if p.get("status") == "ok" and p.get("parsed") is not None]
+    parsed = [_answer_key(p["parsed"]) for p in preds if p.get("status") == "ok" and p.get("parsed") is not None]
     if len(parsed) < 8:
         return Finding("answer_bias", "PASS", "too few answers to judge")
     v, c = Counter(parsed).most_common(1)[0]
     share = c / len(parsed)
-    gold_share = Counter(str(p.get("gold_norm", p.get("gold"))) for p in preds if p.get("status") == "ok")[v] / len(parsed)
+    gold_share = Counter(_answer_key(p.get("gold_norm", p.get("gold"))) for p in preds if p.get("status") == "ok")[v] / len(parsed)
     lvl = "WARN" if share > _thr(ws)["max_answer_share"] and share > gold_share + 0.2 else "PASS"
     return Finding("answer_bias", lvl, f"most common answer {v!r}: {100 * share:.0f}% (gold share {100 * gold_share:.0f}%)")
 
@@ -232,8 +241,13 @@ def _agent_rules(ws):
     if not m:
         return [Finding("agent_rules", "WARN", "AGENTS.md has no vexp core-rules block")]
     if int(m.group(1)) < CORE_RULES_VERSION:
-        return [Finding("agent_rules", "WARN", f"core rules v{m.group(1)} < v{CORE_RULES_VERSION}; see `vexp rules` for the current block")]
-    return [Finding("agent_rules", "PASS", f"core rules v{m.group(1)}")]
+        return [Finding("agent_rules", "WARN", f"core rules v{m.group(1)} < v{CORE_RULES_VERSION}; `vexp rules --update` "
+                                               "rewrites the core block and keeps your project rules")]
+    from .scaffold import project_rules
+    n = len(project_rules(p.read_text()))
+    tail = (f"{n} project rule line(s)" if n else
+            "project rules still empty: write how runs are done here (AGENTS.md, Experiment rules)")
+    return [Finding("agent_rules", "PASS", f"core rules v{m.group(1)}; {tail}")]
 
 
 def check_workspace(ws: Workspace) -> list[Finding]:

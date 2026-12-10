@@ -4,7 +4,7 @@ Instructions for every coding agent working in this workspace (Claude Code, Code
 Two parts: the **core rules** below are maintained by vibe-experiment (`vexp rules` prints the current
 version, `vexp doctor` warns when this copy is older); the **project rules** after them are yours.
 
-<!-- vexp:core-rules v2 -->
+<!-- vexp:core-rules v3 -->
 ## Core rules (vibe-experiment)
 
 ### What this workspace is for
@@ -61,12 +61,38 @@ purpose. Numbers for a paper come from the full official benchmark.
 18. Git: new commits only (no amend, rebase, reset or force-push on shared branches); stage by path;
     commit only your own changes; never commit storage contents.
 19. Start of work: read this file, DECISIONS.md, the last 20 RUNLOG.md entries and HANDOFF.md.
+
+### Project rules live here
+20. Every rule for running this project's experiments is written in **Project rules** below, and
+    only there: not in an agent's private memory, not in a chat, not in the framework. Every agent
+    and every site reads the same file.
+21. When the researcher states a lasting rule ("always ...", "never ...", "from now on ...", "for this
+    project ..."), show the exact line and the section it goes in, write it on their yes, and commit
+    it. A one-off instruction for the current task is not a rule; ask if unclear. If the section is
+    still empty when you set up or plan runs, ask once which rules apply (decoding, splits, budget,
+    what counts as a result) and offer to write them.
+22. Before each run, check it against Project rules; a run that would break one waits for the
+    researcher. Project rules may add or tighten rules, never loosen a core rule: on conflict the
+    core rule wins, and you say so.
 <!-- /vexp:core-rules -->
 
 ## Project rules (yours — edit freely)
 
+<!-- Agents write here on your yes (core rules 20-22) and follow these lines on every run. One rule per
+bullet, imperative, with the reason when it is not obvious. Delete a rule here to retire it. -->
+
 ### Goal
 <!-- One paragraph: what model behaviour you are diagnosing and why. -->
+
+### Experiment rules
+<!-- How runs are done in this project. Examples:
+- Decoding: temperature 0, max_tokens 1024 for every model unless an experiment says otherwise.
+- Baseline: every comparison includes `base-7b` as the control.
+- Splits: decide on `standard`; only the researcher starts `validation` or `holdout` runs.
+- Budget: API runs above 2000 model calls need a yes first (`vexp run --dry-run` shows the count).
+- Results: a difference counts only with a "clear difference" verdict and no FAIL check.
+- Exclusions: never drop samples by hand; exclusions go in the bench spec, confirmed.
+-->
 
 ### Sites and limits
 <!-- e.g. "gpu" site = the lab server; at most 4 GPUs; only run in tmux; storage on the shared disk. -->
@@ -80,5 +106,5 @@ purpose. Numbers for a paper come from the full official benchmark.
 | Gemini | analysis notebooks and figures under analysis/ |
 Anything outside your row: request it in HANDOFF.md. -->
 
-### Language
-<!-- e.g. "Reports to me in Chinese; code, configs and logs in English." -->
+### Language and reports
+<!-- e.g. "Reports to me in Chinese; code, configs, RUNLOG and commit messages in English." -->

@@ -13,6 +13,11 @@ protocol that made that work. `vexp init` writes its core rules into the workspa
 3. **Rules, not eyeballing.** Every comparison is a command with a verdict. If one is missing, an
    agent adds a verb or a check, never a one-off script whose output a person must read line by line.
 4. **Everything leaves a trace.** Append-only logs make a multi-agent workspace auditable.
+5. **Frame before running.** A request that is only an idea is turned into a question, a paired
+   comparison, a bench and a decision rule, shown to the researcher before anything runs.
+6. **Framework and workspace stay apart.** The workspace holds the project (configs, plugins,
+   records); the installed framework is read-only. Improvements every project would want go back to
+   the framework as a proposal, not as a patch inside one workspace.
 
 ## 2. Decision rights
 
@@ -25,7 +30,12 @@ protocol that made that work. `vexp init` writes its core rules into the workspa
 | compute budget, gate reviews | |
 
 Before a new setting takes effect, the agent states its key values, the defaults it filled in, and
-any risk or inconsistency, and waits for a yes. Running already-confirmed work never waits.
+any risk or inconsistency (`vexp confirm ... --show` prints them), and waits for a yes. **This is
+enforced**: `vexp run` refuses splits above `smoke` until every bench x protocol and model it uses is
+confirmed. In `[confirm] mode = "record"` the agent records the yes with the researcher's own words
+(`vexp confirm ... --said "..."`, kept in `confirmed.toml` and `DECISIONS.md`); in `tty` mode only
+the researcher can confirm, at a terminal. Changing a confirmed setting voids its confirmation.
+Running already-confirmed work never waits.
 
 **Routine runs need no plan and no permission**: an existing bench and protocol, a registered model,
 splits up to `standard`. Ask first for a new bench or protocol, a new model's settings, and runs on
@@ -59,8 +69,10 @@ found.
 | `RUNLOG.md` | append-only | date, who, exact command, workspace commit, outcome, surprises, uncertainties (`vexp log` drafts it) |
 | `HANDOFF.md` | append-only | one line per work session: what was done or is needed, files touched, next owner |
 | `experiments/EXP-*.md` | one per hypothesis | hypothesis and decision rule written before the runs; runs; paired comparison; conclusion |
+| `DECISIONS.md` | append-only, written by `vexp confirm` / `vexp gate` | what the researcher confirmed, when, in their words |
+| `benches/<name>.md` | generated part + researcher's part | the bench's evaluation manual (`vexp manual`) |
 
-Start of every work session: read `AGENTS.md`, the last 20 RUNLOG entries and HANDOFF.md.
+Start of every work session: read `AGENTS.md`, `DECISIONS.md`, the last 20 RUNLOG entries and HANDOFF.md.
 
 ## 6. Several agents in one workspace
 
@@ -88,9 +100,21 @@ For a new project, stop for the researcher's review at three points:
 3. **Calibration**: smoke and quick runs of the baseline read by a person (raw outputs, parse
    failures) before any treatment is compared.
 
-After that, routine diagnosis runs freely under the rules above.
+After that, routine diagnosis runs freely under the rules above. To make the gates part of the
+workspace, list the phases in `vexp.toml` (`[phases] order = [...]`, `results_from = "..."`):
+`vexp gate` shows where the project is, results-grade runs wait for the `results_from` phase, and
+`vexp gate pass` (the researcher's call, recorded like a confirmation) moves to the next phase.
 
-## 8. Language
+## 8. Project rules
+
+How runs are done in one project (decoding defaults, the baseline, which split decides, budget limits,
+what counts as a result, sites, roles, language) is written in the **Project rules** section of the
+workspace's `AGENTS.md`, and only there, so every agent and every site follows the same lines. When
+the researcher states a lasting rule, the agent shows the exact bullet, writes it on a yes and commits
+it; a project rule may tighten the core rules, never loosen them. `vexp rules --update` refreshes the
+core block without touching this section.
+
+## 9. Language
 
 Many researchers want reports in their own language and code in English. Write that in the project
 section of `AGENTS.md`, e.g. "Reports to me in Chinese; code, configs, RUNLOG and commit messages in

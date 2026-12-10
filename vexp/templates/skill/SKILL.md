@@ -18,7 +18,9 @@ vexp list               # benches (protocols, frozen splits), models, sites
 ```
 
 No workspace, or the user wants a new project: **setup mode** (§3). If the workspace has an
-`AGENTS.md`, read it, `DECISIONS.md` and the last RUNLOG.md entries: its rules win.
+`AGENTS.md`, read it, `DECISIONS.md` and the last RUNLOG.md entries: its rules win. Its **Project
+rules** section is how runs are done in this project (decoding, baseline, splits, budget, what
+counts as a result): every frame and every run follows it.
 
 ## 1. Frame it as an experiment (always, before any command)
 
@@ -95,7 +97,9 @@ can confirm, in their own terminal: ask them to.
 
 When there is no workspace, or a new bench or model is needed. Every step ends in a file.
 
-1. Goal: one paragraph on what model behaviour is studied, into AGENTS.md "Project rules".
+1. Goal: one paragraph on what model behaviour is studied, into AGENTS.md "Project rules". Then ask
+   once how runs should be done (decoding, baseline, which split decides, budget, what counts as a
+   result) and write the answers under "Experiment rules", one bullet each, on the user's yes.
 2. Machines: `vexp init <dir>`, then `[sites.*]` in `vexp.toml` (storage, GPU site, `gpu_limit`).
 3. Bench: `vexp new-bench <name> --from hf:<org>/<dataset>` (or a stub plus your data in storage).
    Fill `[source]` and `[method]` (which official or community implementation it follows, every
@@ -158,6 +162,10 @@ vexp log <runs> --title "<the question>" --append         # RUNLOG.md
 
 ## Rules
 
+- **Lasting rules go into the workspace's AGENTS.md, nowhere else.** When the user says "always ...",
+  "never ...", "from now on ...", show the exact bullet and its section under "Project rules", write it
+  on their yes, commit it. Not in your own memory, not only in chat: other agents and sites must see it.
+  A rule can tighten the core rules, never loosen them (no skipping confirmation).
 - The workspace is yours to configure; the installed framework is read-only. Project-specific code goes in
   `plugins/`; improvements every project would want go to HANDOFF.md as a framework proposal.
 - Never edit or re-freeze manifests to change which samples are in a split.

@@ -17,7 +17,7 @@ from pathlib import Path
 from .config import ConfigError
 from .io import write_jsonl
 
-CORE_RULES_VERSION = 2
+CORE_RULES_VERSION = 3
 _TEMPLATE = resources.files("vexp") / "templates" / "workspace"
 _EXAMPLE_ONLY = {"benches/toy.toml", "models/mock-a.toml", "models/mock-b.toml"}
 
@@ -215,10 +215,36 @@ def new_model(ws_root: Path, name: str) -> Path:
     return p
 
 
+_CORE_RE = re.compile(r"<!-- vexp:core-rules v\d+ -->.*?<!-- /vexp:core-rules -->", re.S)
+
+
 def core_rules() -> str:
-    text = (_TEMPLATE / "AGENTS.md").read_text()
-    m = re.search(r"<!-- vexp:core-rules v\d+ -->.*?<!-- /vexp:core-rules -->", text, re.S)
+    m = _CORE_RE.search((_TEMPLATE / "AGENTS.md").read_text())
     return m.group(0) if m else ""
+
+
+def update_core_rules(agents_md: Path) -> str:
+    """Replace the core-rules block of a workspace AGENTS.md with the current one, keeping everything
+    else (the project rules) as it is. Returns 'updated', 'current' or raises ConfigError."""
+    text = agents_md.read_text()
+    m = _CORE_RE.search(text)
+    if not m:
+        raise ConfigError(f"{agents_md} has no vexp core-rules block; paste `vexp rules` into it by hand")
+    new = core_rules()
+    if m.group(0) == new:
+        return "current"
+    agents_md.write_text(text[:m.start()] + new + text[m.end():])
+    return "updated"
+
+
+def project_rules(text: str) -> list[str]:
+    """The researcher's own lines under '## Project rules' (no headings, comments or blank lines)."""
+    text = _CORE_RE.sub("", text)
+    m = re.search(r"^## Project rules.*$", text, re.M)
+    if not m:
+        return []
+    body = re.sub(r"<!--.*?-->", "", text[m.end():], flags=re.S)
+    return [l for l in body.splitlines() if l.strip() and not l.lstrip().startswith("#")]
 
 
 # ------------------------------------------------------------------ agent skill

@@ -172,6 +172,9 @@ def plan(ws: Workspace, bench: str, model: str, split: str, protocol: str | None
     reusable = 0
     if todo:
         by_id = {s["sample_id"]: s for s in benches.load_samples(ws, spec)}
+        gone = [r["sample_id"] for r in todo if r["sample_id"] not in by_id]
+        if gone:
+            raise ConfigError(f"{len(gone)} manifest ids are not in the data file (data changed after freeze?): {gone[:5]}")
         pool = _reusable(ws, out, mspec["_identity"])
         for row in todo:
             reusable += input_hash(*benches.render(spec, protocol, by_id[row["sample_id"]], ws)) in pool

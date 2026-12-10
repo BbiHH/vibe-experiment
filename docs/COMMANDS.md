@@ -25,7 +25,9 @@ credential-like files or strings, agent-rule block version. PASS / WARN / FAIL.
 ## `freeze`
 `vexp freeze <bench>[,<bench>] [--force] [--seed N]` — build the ladder (smoke ⊂ quick ⊂ standard ⊂
 validation, holdout, full) and write `manifests/<bench>/` with `report.json` and `SHA256SUMS`.
-Refuses to overwrite a frozen bench without `--force`. Commit the result.
+Refuses to overwrite a frozen bench without `--force`. Commit the result. Seed: `--seed`, else the
+bench's `seed`, else `defaults.seed`. Warns when the data is too small (empty holdout, rungs that are
+all the whole pool).
 
 ## `budgets`
 `vexp budgets` — per split: size, 95% CI half-width of an accuracy, and the smallest paired
@@ -138,7 +140,10 @@ local checkout and commit `confirmed.toml`: a remote site reads it from its own 
 workspace (`confirm` and `gate` do not run with `--on`).
 
 ## `rules`
-`vexp rules` — print the current core agent-rules block, to paste into an older `AGENTS.md`.
+`vexp rules` — print the current core agent-rules block. `vexp rules --update` replaces the core block
+in this workspace's `AGENTS.md` with the current version and leaves the project rules (everything
+outside the `vexp:core-rules` markers) untouched; review the diff and commit. `vexp doctor` warns when
+the block is older and reminds you while the project rules are still empty.
 
 ## `skill`
 `vexp skill` — print the agent skill (`SKILL.md`): how a coding agent turns a model question into a
