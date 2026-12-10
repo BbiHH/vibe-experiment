@@ -4,7 +4,7 @@ Instructions for every coding agent working in this workspace (Claude Code, Code
 Two parts: the **core rules** below are maintained by vibe-experiment (`vexp rules` prints the current
 version, `vexp doctor` warns when this copy is older); the **project rules** after them are yours.
 
-<!-- vexp:core-rules v3 -->
+<!-- vexp:core-rules v4 -->
 ## Core rules (vibe-experiment)
 
 ### What this workspace is for
@@ -29,7 +29,10 @@ purpose. Numbers for a paper come from the full official benchmark.
    agent forwarding.
 5. Never read, print or commit credentials (API keys, tokens, `.env`, ssh keys). Model specs name an
    environment variable (`api_key_env`), never a key.
-6. Heavy compute runs only on a `compute` site; respect its `gpu_limit` and other users.
+6. Heavy compute runs only on a `compute` site; respect its `gpu_limit` and other users. Batch runs
+   there go through the site's job queue (`vexp --on <site> queue add ...`), run by its daemon
+   (`queue start`): agents add, inspect (`queue ls`, `queue show`), skip, cancel and requeue jobs;
+   they do not launch batches by hand in tmux or stay around to start the next run.
 
 ### Decisions
 7. The researcher decides anything that changes a result: data and sample sizes, systems or

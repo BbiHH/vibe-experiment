@@ -85,8 +85,8 @@ def metrics_of(preds: list[dict], n_total: int) -> dict:
 
 def _latest(path: Path) -> dict[str, dict]:
     last: dict[str, dict] = {}
-    if path.exists():
-        for r in read_jsonl(path):
+    if path.exists():  # a run killed mid-append (`vexp queue cancel`) may leave a truncated last line
+        for r in read_jsonl(path, tolerate_truncated_tail=True):
             last[r["sample_id"]] = r
     return last
 

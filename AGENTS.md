@@ -39,5 +39,6 @@ workspace's AGENTS.md (template: `vexp/templates/workspace/AGENTS.md`).
 - `vexp/analysis.py` runs, table, cases, compare; `vexp/checks.py` run and workspace checks
 - `vexp/records.py` experiment cards and index; `vexp/hub.py` Hugging Face import (stdlib HTTP)
 - `vexp/confirm.py` researcher confirmations (fingerprints, modes, DECISIONS.md); `vexp/judge.py` LLM judge
+- `vexp/jobqueue.py` job queue store, daemon and control (`vexp queue`)
 - `vexp/remote.py` `--on <site>` ssh gateway; `vexp/scaffold.py` init, stubs, agent skill; `vexp/cli.py` verbs
 - `vexp/templates/workspace/` what `vexp init` writes
