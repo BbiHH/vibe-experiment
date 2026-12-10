@@ -31,7 +31,8 @@ workspace's AGENTS.md (template: `vexp/templates/workspace/AGENTS.md`).
 
 ## Map
 - `vexp/config.py` sites, workspace, storage, write roots
-- `vexp/splits.py` ladder algorithm; `vexp/manifests.py` freeze / verify
+- `vexp/splits.py` ladder algorithm; `vexp/manifests.py` freeze / verify / versions and `--extend`;
+  `vexp/ladder.py` rung names, aliases, capped rungs, split resolution and rank-based gating
 - `vexp/benches.py` bench specs, protocols, prompt rendering
 - `vexp/models.py` model specs and built-in kinds; `vexp/scorers.py` built-in scorers
 - `vexp/registry.py` plugin decorators and loader

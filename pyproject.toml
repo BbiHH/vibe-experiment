@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "vibe-experiment"
-version = "0.3.0"
+version = "0.4.0"
 description = "Vibe-experiment, don't vibe-engineer: a plug-in for Claude Code, Codex and Gemini CLI that keeps LLM and MLLM experiments quick, reusable and trustworthy."
 readme = "README.md"
 requires-python = ">=3.11"

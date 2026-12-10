@@ -13,7 +13,7 @@ import sys
 import time
 from pathlib import Path
 
-from . import __version__, analysis, benches, checks, config, confirm, jobqueue, manifests, manual, models, records, remote, runner, scaffold, stats
+from . import __version__, analysis, benches, checks, config, confirm, jobqueue, ladder, manifests, manual, models, records, remote, runner, scaffold, stats
 from .io import read_json
 from .registry import load_plugins
 
@@ -78,16 +78,22 @@ def cmd_list(a):
 def cmd_freeze(a):
     ws = _ws(a)
     for b in _csv(a.bench):
-        if a.adopt:
+        if a.extend:
+            rep = manifests.extend(ws, b)
+            print(f"extended {b}: {rep['parent']['version']} -> {rep['version']} ({rep['kept_from_parent']} samples kept "
+                  f"as the prefix, {rep['drawn']} drawn from the rest; holdout unchanged)")
+        elif a.adopt:
             rep = manifests.adopt(ws, b, force=a.force)
             print(f"adopted {b}: existing splits in {rep['adopted_from']} (nesting checked, SHA256SUMS written)")
         else:
             rep = manifests.freeze(ws, b, force=a.force, seed=a.seed)
             print(f"froze {b}: {rep['algorithm']} seed={rep['seed']} pool={rep['pool']}")
+        names = {r["name"]: ladder.label(r) for r in rep.get("rungs", [])}
         for s, v in rep["splits"].items():
             short = f"  (short by {v['shortfall']})" if v["shortfall"] else ""
+            s = names.get(s, s)
             strata = "" if list(v["by_stratum"]) in (["None"], []) else json.dumps(v["by_stratum"])[:100]
-            print(f"  {s:<11} {v['actual']:>6}{short}   {strata}")
+            print(f"  {s:<18} {v['actual']:>6}{short}   {strata}")
         sp = rep["splits"]
         if "holdout" in sp and sp["holdout"]["actual"] == 0:
             print("WARN  holdout is empty: the data is too small for a held-out confirmation; "
@@ -103,7 +109,9 @@ def cmd_budgets(a):
     k = stats.min_significant_flips()
     print("| split | n | accuracy 95% CI half-width (at 50%) | smallest paired Δ that can reach p<0.05* |")
     print("|---|---|---|---|")
-    for name, n in [*sorted(ws.budgets.items(), key=lambda kv: kv[1]), ("holdout", ws.holdout)]:
+    rungs = [(r["name"] + (f" ({r['alias']})" if r["alias"] and r["alias"] != r["name"] else ""), r["requested"])
+             for r in ladder.plan(ladder.raw_budgets(ws))]
+    for name, n in [*rungs, ("holdout", ws.holdout)]:
         floor = f"{100 * k / n:.1f} pts" if n >= k else "none (too few samples)"
         print(f"| {name} | {n} | ±{100 * stats.halfwidth(n):.1f} pts | {floor} |")
     print(f"\n*exact McNemar: with every flip in one direction, {k} flips are the minimum for p<0.05, so a "
@@ -119,7 +127,7 @@ def _combos(ws, a):
         for p in protos:
             for m in _csv(a.model):
                 for s in _csv(a.split):
-                    yield b, p, m, s
+                    yield b, p, m, ladder.resolve(ws, b, s)  # aliases -> the bench's rung names
 
 
 def _apply_plan(ws, a):
@@ -158,7 +166,7 @@ def cmd_run(a):
         return 0
     for b, p, m, s in combos:
         confirm.require(ws, b, p, m, s)  # check every combination before starting any
-        confirm.require_phase(ws, s)
+        confirm.require_phase(ws, s, b)
     for b, p, m, s in combos:
         out = runner.run(ws, b, m, s, p, a.concurrency)
         f = checks.check_run(ws, out)
@@ -172,7 +180,11 @@ def _filter_runs(ws, a):
     for key in ("bench", "model", "split", "protocol"):
         v = getattr(a, key, None)
         if v:
-            rs = [r for r in rs if r[key] in _csv(v)]
+            want = set(_csv(v))
+            if key == "split":  # a rung name, its alias, or `all` for capped rungs
+                rs = [r for r in rs if want & {r["split"], r.get("split_alias"), "all" if r.get("split_capped") else None}]
+            else:
+                rs = [r for r in rs if r[key] in want]
     return rs
 
 
@@ -255,7 +267,9 @@ def cmd_log(a):
         d = analysis.resolve(ws, ref)
         r = json.loads((d / "run.json").read_text())
         f = checks.check_run(ws, d)
-        lines.append(f"- `{r['run_id']}`: acc {analysis.fmt_acc(r['metrics'])} "
+        lines.append(f"- `{r['run_id']}` ({r.get('split_label') or r['split']}"
+                     + (f", manifest {r['manifest_version']}" if r.get("manifest_version") else "") + f"): "
+                     f"acc {analysis.fmt_acc(r['metrics'])} "
                      f"({r['metrics']['n_scored']}/{r['metrics']['n_total']}), checks {checks.worst(f)}")
     lines += ["- command: `" + (a.command or "vexp run ...") + "`", "- surprising: ", "- uncertain: ", ""]
     text = "\n".join(lines)
@@ -521,6 +535,8 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--force", action="store_true")
     p.add_argument("--seed", type=int)
     p.add_argument("--adopt", action="store_true", help="use the splits already in the spec's `manifests` dir; draw nothing")
+    p.add_argument("--extend", action="store_true",
+                   help="write the next manifest version for the current budgets; old samples stay the prefix, holdout unchanged")
     add("budgets", cmd_budgets, "what difference each ladder rung can see (CI half-widths)")
     p = add("run", cmd_run, "run bench x protocol x model x split (comma lists), resumable, then check")
     p.add_argument("-b", "--bench")

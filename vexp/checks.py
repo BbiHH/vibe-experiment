@@ -113,7 +113,7 @@ def _answer_bias(ws, meta, preds):
 @run_check("manifest_unchanged")
 def _manifest(ws, meta, preds):
     try:
-        now = manifests.checksum(ws, meta["bench"], meta["split"])
+        now = manifests.checksum(ws, meta["bench"], meta["split"], meta.get("manifest_version", "v1"))
     except (FileNotFoundError, ConfigError):
         return Finding("manifest_unchanged", "FAIL", "manifest file is gone")
     if now != meta["manifest_sha256"]:

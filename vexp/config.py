@@ -86,7 +86,10 @@ class Workspace:
 
     @property
     def budgets(self) -> dict[str, int]:
-        return dict(self.defaults.get("budgets", DEFAULT_BUDGETS))
+        raw = self.defaults.get("budgets", DEFAULT_BUDGETS)
+        if isinstance(raw, (list, tuple)):  # size-named rungs (see ladder.py): [4, 64] -> n4, n64
+            return {f"n{int(n)}": int(n) for n in sorted({int(x) for x in raw})}
+        return dict(raw)
 
     @property
     def holdout(self) -> int:

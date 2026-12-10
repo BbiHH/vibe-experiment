@@ -183,7 +183,7 @@ def add(ws: Workspace, combos: list[tuple[str, str, str, str]], priority: int = 
         rid, _, mspec, p = runner.run_id_for(ws, b, m, s, p)
         serving.group_of(mspec)  # a [serve] table must be complete before its jobs are queued
         confirm.require(ws, b, p, m, s)
-        confirm.require_phase(ws, s)
+        confirm.require_phase(ws, s, b)
         resolved.append((b, p, m, s, rid, len(manifests.load(ws, b, s))))
     out = []
     store = Store(ws)

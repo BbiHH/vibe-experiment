@@ -40,7 +40,7 @@ from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
-from . import __version__, benches, confirm, judge, manifests, models, serving, stats
+from . import __version__, benches, confirm, judge, ladder, manifests, models, serving, stats
 from .config import ConfigError, Workspace
 from .io import append_jsonl, read_json, read_jsonl, sha256_text, stable_hash, write_json, write_jsonl
 from .registry import SCORERS
@@ -57,6 +57,7 @@ def run_identity(spec: dict, protocol: str, mspec: dict, manifest_sha: str, judg
 
 
 def run_id_for(ws: Workspace, bench: str, model: str, split: str, protocol: str | None = None) -> tuple[str, dict, dict, str]:
+    split = ladder.resolve(ws, bench, split)  # an alias and its rung are one run
     spec = benches.load_spec(ws, bench)
     protocol = protocol or benches.default_protocol(spec)
     if protocol not in spec["protocols"]:
@@ -65,6 +66,13 @@ def run_id_for(ws: Workspace, bench: str, model: str, split: str, protocol: str 
     sha = manifests.checksum(ws, bench, split)
     rid = f"{bench}-{protocol}-{model}-{split}-{run_identity(spec, protocol, mspec, sha, judge.identity(ws, spec))}"
     return rid, spec, mspec, protocol
+
+
+def _split_meta(ws: Workspace, bench: str, split: str) -> dict:
+    """Split name, alias, manifest version and size, so records stay unambiguous after a ladder change."""
+    i = ladder.info(ws, bench, split)
+    return {"split_alias": i["alias"], "split_n": i["n"], "split_capped": bool(i["capped"]),
+            "split_label": i["label"], "manifest_version": i["version"]}
 
 
 def metrics_of(preds: list[dict], n_total: int) -> dict:
@@ -165,6 +173,7 @@ def _lock(out: Path) -> Path:
 
 def plan(ws: Workspace, bench: str, model: str, split: str, protocol: str | None = None) -> dict:
     """What `run` would do, without calling any model: run id, samples done / reusable / to call."""
+    split = ladder.resolve(ws, bench, split)
     rid, spec, mspec, protocol = run_id_for(ws, bench, model, split, protocol)
     out = ws.runs_dir / rid
     manifest = manifests.load(ws, bench, split)
@@ -187,9 +196,10 @@ def plan(ws: Workspace, bench: str, model: str, split: str, protocol: str | None
 
 def run(ws: Workspace, bench: str, model: str, split: str, protocol: str | None = None,
         concurrency: int | None = None, log=print) -> Path:
+    split = ladder.resolve(ws, bench, split)
     rid, spec, mspec, protocol = run_id_for(ws, bench, model, split, protocol)
     confirm.require(ws, bench, protocol, model, split)
-    confirm.require_phase(ws, split)
+    confirm.require_phase(ws, split, bench)
     jd = judge.setup(ws, spec)
     if jd:
         spec = {**spec, "_judge": jd}
@@ -303,7 +313,7 @@ def _run(ws, rid, out, bench, model, split, protocol, spec, mspec, jd, concurren
     write_jsonl(pred_path, final)  # compact: one record per sample, manifest order
     prev = read_json(out / "run.json") if (out / "run.json").exists() else {}
     meta = {"run_id": rid, "run_id_algorithm": RUN_ID_ALGORITHM, "bench": bench, "protocol": protocol,
-            "model": model, "split": split,
+            "model": model, "split": split, **_split_meta(ws, bench, split),
             "scorer": spec["scorer"], "manifest_sha256": manifests.checksum(ws, bench, split),
             "bench_spec_hash": spec["_hash"], "bench_run_hash": benches.run_hash(spec, protocol),
             "model_identity": mspec["_identity"],

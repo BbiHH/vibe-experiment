@@ -77,7 +77,8 @@ def objects(ws: Workspace, bench: str, protocol: str, model: str) -> list[tuple[
 
 def missing(ws: Workspace, bench: str, protocol: str, model: str, split: str) -> list[str]:
     """Unconfirmed objects a run would use (empty when confirmation is off or the split is exempt)."""
-    if mode(ws) == "off" or split in EXEMPT_SPLITS:
+    from . import ladder
+    if mode(ws) == "off" or ladder.is_smoke(ws, bench, split):  # by rank: n4 is `smoke` too
         return []
     return [f"{k} {n}" + (f" (protocol {p})" if p else "") for k, n, p, fp in objects(ws, bench, protocol, model)
             if not is_confirmed(ws, k, n, fp, p)]
@@ -213,8 +214,10 @@ def phases(ws: Workspace) -> dict | None:
             "index": i, "results_index": order.index(rf)}
 
 
-def require_phase(ws: Workspace, split: str) -> None:
+def require_phase(ws: Workspace, split: str, bench: str | None = None) -> None:
+    """Results-grade splits (validation by rank and above, holdout, full) wait for `results_from`."""
+    from . import ladder
     ph = phases(ws)
-    if ph and split in RESULT_SPLITS and ph["index"] < ph["results_index"]:
+    if ph and ladder.is_results_grade(ws, bench, split) and ph["index"] < ph["results_index"]:
         raise ConfigError(f"phase {ph['current']!r}: {split} runs wait for phase {ph['results_from']!r} "
                           f"(`vexp gate` shows where the project is; passing a phase is the researcher's call)")

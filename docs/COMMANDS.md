@@ -6,7 +6,25 @@ are accepted wherever a bench, model, split or protocol is named. Exit codes: 0 
 FAILed, 2 configuration error, 3 still running (`wait`).
 
 Run references (`show`, `cases`, `compare`, `check`, `log`) accept a full run id or any unique
-suffix / substring of one, e.g. `mock-a-standard`.
+suffix / substring of one, e.g. `mock-a-standard`; a rung's alias works in place of its name
+(`mock-a-quick` finds `...-mock-a-n64-...`).
+
+**Split names.** `[defaults] budgets` (or a bench's own `budgets`) sets the ladder rungs, in one of
+two forms:
+- `budgets = [4, 64, 256, 512]`: size-named rungs `n4`, `n64`, `n256`, `n512`, aliased by rank to
+  `smoke`, `quick`, `standard`, `validation` (a fifth rung or more has no alias). Each rung is capped
+  at the pool minus the holdout (`rungs_v2`): a rung asking for more is the whole non-holdout pool,
+  shown as `all (N)` in `freeze`, `table`, `log` and run records, and every capped rung resolves to
+  the first one (same samples, same run).
+- `budgets = { smoke = 4, quick = 32, standard = 64, validation = 128 }`: named rungs, as before
+  (the default; existing workspaces keep their names and run ids).
+
+Everywhere a split is taken (`run`, `queue add`, `--split` filters of `runs` / `table`, run refs,
+`budgets`) a rung's name and alias are the same split and resolve to one run id. Rules go by rank:
+the rank-1 rung (`smoke`) needs no confirmation; `validation` (rank 4), larger rungs, `holdout` and
+`full` are results-grade for `[phases]`. Changing the budgets changes results, so the bench needs a
+new `vexp confirm`. run.json records `split` (the rung's name), `split_alias`, `split_n`,
+`split_capped`, `split_label` and `manifest_version`.
 
 ## `init`
 `vexp init <dir> [--project NAME] [--storage PATH] [--example]` — create a workspace from the
@@ -37,9 +55,21 @@ all the whole pool).
 earlier, e.g. by another tool: one `<split>.jsonl` per split with `sample_id`): check the nesting and
 write `SHA256SUMS` and `report.json` into that directory; nothing is drawn and the samples stay the
 same. Such a bench is never re-drawn: `freeze` without `--adopt` refuses.
+`vexp freeze <bench> --extend` — after changing the budgets (e.g. `[4, 32, 64, 128]` named rungs to
+`[4, 64, 256, 512]`), write the next manifest version, `manifests/<bench>/v2/` (then `v3`, ...), and
+point `manifests/<bench>/CURRENT` at it. The old version's largest rung stays the prefix of the new
+order, so every old rung is the prefix of every new rung at least as large (new `quick` n64 = old
+`standard` 64; new n256 = old `validation` 128 + 128 new); new samples are drawn (`extend_v1`) only
+from samples and groups that neither the old rungs nor the holdout touch, with the bench's
+`stratum_key` / `group_key` / `balance_key` (from the spec, else the old version's `report.json` or
+`manifest_meta.json`) and seed; the holdout and `full` are copied unchanged. The report records the
+parent version and its checksums. Refuses when the new largest rung is smaller than the old one (it
+never drops or reorders samples). Old version directories, adopted ones included, are never modified,
+and `freeze --force` refuses once a bench has versions. Runs record their `manifest_version`, so an
+old run's `manifest_unchanged` check keeps reading its own version.
 
 ## `budgets`
-`vexp budgets` — per split: size, 95% CI half-width of an accuracy, and the smallest paired
+`vexp budgets` — per rung (name and alias): size, 95% CI half-width of an accuracy, and the smallest paired
 difference that can reach p < 0.05. Tells you which rung can answer your question.
 
 ## `run`

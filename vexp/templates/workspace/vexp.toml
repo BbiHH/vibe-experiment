@@ -25,6 +25,7 @@ seed = 0
 holdout = 128
 concurrency = 8
 budgets = { smoke = 4, quick = 32, standard = 64, validation = 128 }
+# budgets = [4, 64, 256, 512]  # size-named rungs n4 ... n512, aliases smoke / quick / standard / validation
 
 [confirm]                     # who approves settings that change results (`vexp confirm`; runs above smoke need it)
 mode = "record"               # record: the agent records your words | tty: only you, typing at a terminal | off
