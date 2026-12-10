@@ -17,6 +17,7 @@ storage = "./storage"         # gitignored by default; point it anywhere
 # workspace = "/abs/path/to/__PROJECT__"     # the checkout of THIS repo on that host
 # storage = "/abs/path/to/storage"           # data, models, runs there (can be a shared disk)
 # gpu_limit = 4                              # agents never use more at once
+# vexp = "/abs/path/to/venv/bin/vexp"        # if `vexp` is not on the PATH of a non-interactive ssh
 
 [defaults]
 site = "local"

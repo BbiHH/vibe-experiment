@@ -13,6 +13,11 @@ suffix / substring of one, e.g. `mock-a-standard`.
 template: `vexp.toml`, `AGENTS.md` (core rules + project section), `CLAUDE.md` / `GEMINI.md`
 pointing to it, `RUNLOG.md`, `HANDOFF.md`, `benches/`, `models/`, `manifests/`, `plugins/`,
 `experiments/`, `.gitignore`. `--example` adds a toy bench, two mock models and toy data in storage.
+`<dir>` may be an existing project (`vexp init .`): no existing file is overwritten. An existing
+`AGENTS.md` gets the core-rules block on top and its text becomes the project rules; `.gitignore`
+gets the missing lines; `CLAUDE.md` / `GEMINI.md` get a pointer to `AGENTS.md`. Refuses if `vexp.toml`
+already exists. `--dry-run` writes nothing and lists each file as new, kept, or kept with what would
+be added: show it to the researcher before initialising an existing project.
 
 ## `doctor`
 `vexp doctor` — workspace checks: current site and the only paths vibe-experiment writes to, bench specs,
@@ -28,6 +33,10 @@ validation, holdout, full) and write `manifests/<bench>/` with `report.json` and
 Refuses to overwrite a frozen bench without `--force`. Commit the result. Seed: `--seed`, else the
 bench's `seed`, else `defaults.seed`. Warns when the data is too small (empty holdout, rungs that are
 all the whole pool).
+`vexp freeze <bench> --adopt` — for a bench whose spec sets `manifests = "<dir>"` (sample sets frozen
+earlier, e.g. by another tool: one `<split>.jsonl` per split with `sample_id`): check the nesting and
+write `SHA256SUMS` and `report.json` into that directory; nothing is drawn and the samples stay the
+same. Such a bench is never re-drawn: `freeze` without `--adopt` refuses.
 
 ## `budgets`
 `vexp budgets` — per split: size, 95% CI half-width of an accuracy, and the smallest paired

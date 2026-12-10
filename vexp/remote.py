@@ -3,7 +3,7 @@
 Deliberately narrow, so a person can pre-approve it for an agent:
 - the host is the site's `host` (an ssh alias from your own ~/.ssh/config); nothing else is reachable;
 - the command is always `cd <site workspace> && VEXP_SITE=<site> vexp <verb> <args>`, with every
-  argument shell-quoted; only verbs in REMOTE_VERBS are allowed;
+  argument shell-quoted (`vexp` is the site's `vexp` path when set, else `vexp` on the host's PATH); only verbs in REMOTE_VERBS are allowed;
 - no port / agent forwarding, no file copy. Results come back through the workspace's git (small
   files) or `vexp fetch` (copies run.json + predictions.jsonl of named runs with `ssh cat`).
 - `--detach` starts the verb in a tmux session with a log under <storage>/logs/, for long runs;
@@ -36,6 +36,8 @@ def build(ws: Workspace, site: str, argv: list[str], detach: bool = False, cli_c
     if not argv or argv[0] not in REMOTE_VERBS:
         raise ConfigError(f"verb {argv[0] if argv else ''!r} cannot run remotely (allowed: {', '.join(sorted(REMOTE_VERBS))})")
     s = _site(ws, site)
+    if s.vexp:  # the site's own vexp, e.g. in a venv that a non-interactive ssh PATH does not include
+        cli_cmd = shlex.quote(s.vexp)
     inner = f"VEXP_SITE={shlex.quote(site)} {cli_cmd} " + " ".join(shlex.quote(a) for a in argv)
     if detach:
         sess = "vexp-" + "-".join(a for a in argv[:4] if not a.startswith("-"))[:40].replace(".", "_").replace(":", "_")

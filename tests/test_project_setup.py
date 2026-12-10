@@ -106,3 +106,35 @@ def test_rules_update_keeps_project_rules_and_doctor_prompts(ws_dir, capsys):
     assert "1 project rule line(s)" in capsys.readouterr().out
     cli.main(["rules", "--update"])
     assert capsys.readouterr().out.startswith("current")
+
+
+def test_init_in_an_existing_project_keeps_its_files(tmp_path):
+    from vexp import scaffold
+    d = tmp_path / "proj"
+    d.mkdir()
+    (d / "AGENTS.md").write_text("# AGENTS.md — proj\n\n- Always use bf16.\n")
+    (d / "RUNLOG.md").write_text("old log\n")
+    (d / "CLAUDE.md").write_text("Be brief.\n")
+    (d / ".gitignore").write_text("node_modules/\n*.pyc\n")
+    (d / "README.md").write_text("mine\n")
+    before_files = {f: f.read_text() for f in d.iterdir()}
+    plan = scaffold.init(d, dry_run=True)                               # writes nothing
+    assert {f: f.read_text() for f in d.iterdir()} == before_files
+    assert "vexp.toml (new)" in plan and any(x.startswith("AGENTS.md (kept; core rules added") for x in plan)
+    out = scaffold.init(d)
+    agents = (d / "AGENTS.md").read_text()
+    assert agents.startswith("# AGENTS.md — proj\n") and "vexp:core-rules v" in agents
+    assert agents.index("vexp:core-rules") < agents.index("## Project rules") < agents.index("Always use bf16")
+    assert scaffold.project_rules(agents) == ["- Always use bf16."]
+    assert (d / "RUNLOG.md").read_text() == "old log\n" and (d / "README.md").read_text() == "mine\n"
+    assert (d / "CLAUDE.md").read_text() == "Be brief.\n\n@AGENTS.md\n"
+    gi = (d / ".gitignore").read_text()
+    assert gi.startswith("node_modules/\n*.pyc\n") and "storage/" in gi and gi.count("*.pyc") == 1
+    assert (d / "vexp.toml").exists() and any(o.startswith("RUNLOG.md (kept") for o in out)
+    import pytest
+    with pytest.raises(config.ConfigError):
+        scaffold.init(d)                                                  # vexp.toml exists
+    before = (d / "AGENTS.md").read_text()
+    (d / "vexp.toml").unlink()
+    scaffold.init(d)                                                      # core block not added twice
+    assert (d / "AGENTS.md").read_text() == before

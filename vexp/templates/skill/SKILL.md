@@ -110,6 +110,17 @@ When there is no workspace, or a new bench or model is needed. Every step ends i
 6. One message with the key values (`vexp confirm ... --show`), the user's yes, `vexp confirm ... --said`.
 7. `vexp freeze <bench>`, `vexp manual <bench>`, a smoke run, and `vexp doctor` without FAIL.
 
+**Existing project** (the user's repo already has code, data or eval scripts): add vexp, break nothing.
+- Work in the project's root on a new git branch, with no uncommitted changes of theirs mixed in.
+- `vexp init . --dry-run` first; show the user the list (new / kept / kept + added) and wait for a yes.
+  `vexp init .` never overwrites a file: AGENTS.md gets the core rules on top, the rest is kept.
+- Never move, rename, delete or rewrite their files, data or results. Point at what exists instead:
+  `[sites.*]` storage at their data directory; `data = ` at their JSONL; sample sets they already froze
+  via `manifests = "<dir>"` + `vexp freeze <bench> --adopt` (same samples, nothing re-drawn); their
+  prompt and scoring code wrapped as a plugin protocol / scorer that imports it, never copied or changed.
+- Their existing rules (AGENTS.md, CLAUDE.md) stay as the project rules; where one is stricter than a
+  core rule, it wins. Run the project's own tests before and after; commit only the files you added.
+
 ## 4. Study mode: a line of experiments over days
 
 When the user talks about a project, a series of experiments, or the workspace has `[phases]`.

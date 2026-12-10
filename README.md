@@ -208,6 +208,43 @@ prompt = "{question}\n{options}\nThink step by step, then end with \"Answer: <le
 
 </details>
 
+### Add it to your own project
+
+**This repository is vexp's source code; you don't work inside it.** vexp is a tool your agent uses
+inside *your* project, the way it uses pytest or git. Open your project in Claude Code, Codex or
+Gemini CLI and paste:
+
+> Set up vexp in this project without breaking anything. Install it with
+> `pip install git+https://github.com/BbiHH/vibe-experiment`, run `vexp skill --install --dir .`,
+> then read `vexp skill` and follow its setup mode for an existing project. Before writing anything,
+> show me what `vexp init . --dry-run` would add. Keep every existing file, and reuse our data,
+> frozen sample sets and evaluation code instead of rebuilding them.
+
+The agent then works through it with you, asking before anything that changes results:
+
+1. On a new git branch, it shows you the dry-run list and waits for your yes, then runs `vexp init .`.
+2. It points vexp at what you already have: your data directory as storage, your JSONL as bench
+   data, sample sets you already froze (adopted as they are, nothing re-drawn), your prompt and
+   scoring code wrapped as a plugin that imports it.
+3. It asks how your runs are done (decoding, baseline, budget, what counts as a result) and writes
+   your answers into `AGENTS.md` as project rules, then a smoke run and `vexp doctor`.
+
+**What stays untouched.** `vexp init` never overwrites a file: an existing `AGENTS.md` gets vexp's
+core rules on top and keeps your text as the project rules (yours win where they are stricter);
+`.gitignore`, `CLAUDE.md` and `GEMINI.md` gain a line or two. Nothing of yours is moved, renamed,
+deleted or rewritten, and the agent commits only the files it added.
+
+| what | where it lives |
+|---|---|
+| vexp, the tool | installed with pip (this repository is its source) |
+| your benches, models, frozen samples, experiment records, `plugins/` | your project's git repo |
+| datasets, images, model outputs | storage, on each machine (`[sites.*]` in `vexp.toml`) |
+
+Then just ask your agent questions about your models, as in the toy example above. A GPU server is
+one more `[sites.gpu]` entry; ask the agent to add it. Ask it, too, to pin the vexp version in your
+project (e.g. `requirements.txt`) so every machine and collaborator runs the same one. Code only your
+project needs stays in its `plugins/`; a feature every project would want is a pull request here.
+
 ## 💡 Why it works
 
 Coding agents are great at software engineering, and that is exactly the problem: given a research

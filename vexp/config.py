@@ -38,6 +38,7 @@ class Site:
     host: str | None = None  # ssh alias; None = this machine
     role: str = "dev"        # dev (tests and small checks only) | compute
     gpu_limit: int | None = None
+    vexp: str | None = None  # the vexp command on that host, for `--on` (default: `vexp` on its PATH)
     extra: dict = field(default_factory=dict)
 
 
@@ -111,13 +112,13 @@ def _expand(p: str, root: Path) -> Path:
 def _site(name: str, raw: dict, root: Path) -> Site:
     if "storage" not in raw:
         raise ConfigError(f"[sites.{name}] needs a `storage` path")
-    known = {"workspace", "storage", "host", "role", "gpu_limit"}
+    known = {"workspace", "storage", "host", "role", "gpu_limit", "vexp"}
     host = raw.get("host")
     # A remote site's paths are paths on that host: keep them as written.
     ws = Path(raw["workspace"]) if host and "workspace" in raw else _expand(raw.get("workspace", "."), root)
     st = Path(raw["storage"]) if host else _expand(raw["storage"], root)
     return Site(name=name, workspace=ws, storage=st, host=host, role=raw.get("role", "compute" if host else "dev"),
-                gpu_limit=raw.get("gpu_limit"), extra={k: v for k, v in raw.items() if k not in known})
+                gpu_limit=raw.get("gpu_limit"), vexp=raw.get("vexp"), extra={k: v for k, v in raw.items() if k not in known})
 
 
 def find_root(start: Path | None = None) -> Path:

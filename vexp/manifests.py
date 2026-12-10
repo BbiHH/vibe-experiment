@@ -4,10 +4,17 @@
 Manifests live in the workspace (git) because they are the experiment's identity: anyone who checks
 out the workspace evaluates exactly the same questions. Freezing again requires --force, and the
 old checksums are printed so the change is visible in the diff.
+
+Adopting existing splits: a bench spec may set `manifests = "<dir in the workspace>"`, a directory
+that already holds one `<split>.jsonl` per split (rows with `sample_id`), e.g. sample sets frozen by
+an older tool. `vexp freeze <bench> --adopt` checks their nesting and writes `SHA256SUMS` and
+`report.json` there without drawing anything, so the same questions stay in use. Such a bench is
+never re-drawn (`freeze` without `--adopt` refuses). Key absent: nothing changes.
 """
 from __future__ import annotations
 
 import hashlib
+import tomllib
 
 from pathlib import Path
 
@@ -19,11 +26,60 @@ SPLIT_ORDER = ("smoke", "quick", "standard", "validation", "holdout", "full")
 
 
 def manifest_dir(ws: Workspace, bench: str) -> Path:
-    return ws.manifests_dir / bench
+    own = _adopted_dir(ws, bench)
+    return own if own is not None else ws.manifests_dir / bench
+
+
+def _adopted_dir(ws: Workspace, bench: str) -> Path | None:
+    """The bench spec's `manifests` directory, if it sets one (read without loading plugins)."""
+    p = ws.path("benches", f"{bench}.toml")
+    if not p.exists():
+        return None
+    rel = tomllib.loads(p.read_text()).get("manifests")
+    return ws.path(rel) if rel else None
+
+
+def _with_groups(rows: dict[str, list[dict]], group_key: str | None) -> dict[str, list[dict]]:
+    """Adopted rows may lack vexp's `group` field: take it from the spec's group_key, else sample_id."""
+    def g(r):
+        return r.get("group") or (r.get(group_key) if group_key else None) or r["sample_id"]
+    return {s: [{**r, "group": g(r)} for r in rs] for s, rs in rows.items()}
+
+
+def adopt(ws: Workspace, bench: str, force: bool = False) -> dict:
+    spec = benches.load_spec(ws, bench)
+    d = _adopted_dir(ws, bench)
+    if d is None:
+        raise ConfigError(f"benches/{bench}.toml has no `manifests` directory to adopt")
+    if (d / "SHA256SUMS").exists() and not force:
+        raise ConfigError(f"{d} is already adopted; pass --force to re-check and rewrite its SHA256SUMS")
+    rows = {s: read_jsonl(d / f"{s}.jsonl") for s in splits_of(ws, bench)}
+    if not rows:
+        raise ConfigError(f"{d}: no <split>.jsonl files to adopt")
+    probs = splits.check_ladder(_with_groups(rows, spec.get("group_key")))
+    if probs:
+        raise ConfigError(f"{d}: cannot adopt: {'; '.join(probs)}")
+    rep = {"bench": bench, "algorithm": "adopted", "adopted_from": str(d.relative_to(ws.root)),
+           "seed": next((r.get("seed") for rs in rows.values() for r in rs if "seed" in r), None),
+           "pool": len(rows.get("full", [])) or None, "source": spec.get("source", {}), "data": spec["data"],
+           "spec_hash": spec["_hash"], "splits": {}}
+    for s, rs in rows.items():
+        by: dict[str, int] = {}
+        for r in rs:
+            k = str(r.get("stratum"))
+            by[k] = by.get(k, 0) + 1
+        rep["splits"][s] = {"actual": len(rs), "shortfall": 0, "by_stratum": by}
+    write_json(d / "report.json", rep)
+    sums = {f"{s}.jsonl": sha256_file(d / f"{s}.jsonl") for s in rows}
+    (d / "SHA256SUMS").write_text("".join(f"{h}  {n}\n" for n, h in sorted(sums.items())))
+    return rep
 
 
 def freeze(ws: Workspace, bench: str, force: bool = False, seed: int | None = None) -> dict:
     spec = benches.load_spec(ws, bench)
+    if spec.get("manifests"):
+        raise ConfigError(f"bench {bench} uses existing splits in {spec['manifests']}; it is never re-drawn "
+                          f"(`vexp freeze {bench} --adopt` checks them and writes SHA256SUMS)")
     d = manifest_dir(ws, bench)
     if (d / "SHA256SUMS").exists() and not force:
         raise ConfigError(f"manifests/{bench} is already frozen; pass --force to rebuild (changes every later comparison)")
@@ -102,6 +158,8 @@ def verify(ws: Workspace, bench: str) -> list[str]:
             probs.append(f"manifests/{bench}/{name}: checksum mismatch (edited after freeze?)")
     if not probs:
         rows = {s: read_jsonl(d / f"{s}.jsonl") for s in splits_of(ws, bench)}
+        if _adopted_dir(ws, bench) is not None:
+            rows = _with_groups(rows, benches.load_spec(ws, bench).get("group_key"))
         probs += [f"manifests/{bench}: {p}" for p in splits.check_ladder(rows)]
     return probs
 

@@ -34,14 +34,17 @@ role = "compute"
 workspace = "/abs/path/my-diag"    # this repo, checked out there
 storage = "/abs/path/storage"
 gpu_limit = 4
+# vexp = "/abs/path/venv/bin/vexp" # optional: the vexp command there (default: `vexp` on its PATH)
 ```
 
 - Current site: `$VEXP_SITE`, else `defaults.site`.
 - Workspace root: `$VEXP_WORKSPACE`, else the nearest `vexp.toml` upwards.
-- `vexp --on gpu <verb> ...` runs `cd <workspace> && VEXP_SITE=gpu vibe-experiment <verb> ...` on that host
+- `vexp --on gpu <verb> ...` runs `cd <workspace> && VEXP_SITE=gpu vexp <verb> ...` on that host
   over ssh (BatchMode, all forwarding disabled, arguments quoted, an allow-list of verbs).
   `--detach` starts it in tmux with a log under `<storage>/logs/`; `vexp --on gpu wait <session>`
   blocks until it ends (exit 3 = still running).
+- A non-interactive ssh shell often has only the system PATH, so a `vexp` installed in a venv or
+  conda env is not found: set the site's `vexp` to its absolute path. Unset, nothing changes.
 - Small results travel through the workspace's git (manifests, RUNLOG) or `vexp fetch gpu <run>`
   (copies `run.json` and `predictions.jsonl`).
 

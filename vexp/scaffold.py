@@ -1,5 +1,9 @@
 """Workspace scaffolding: `vexp init`, `vexp new-bench`, `vexp new-model`, the toy example.
 
+`vexp init` works in a new directory or in an existing project: files that already exist are never
+overwritten (AGENTS.md gets the core-rules block on top, .gitignore the missing lines, CLAUDE.md /
+GEMINI.md a pointer to AGENTS.md; everything else is kept as it is).
+
 The workspace layout and its AGENTS.md come from `vexp/templates/workspace/`. The AGENTS.md
 template has a versioned core-rules block (between `<!-- vexp:core-rules vN -->` markers) that
 the framework owns, and a project section the user owns; `vexp doctor` warns when the block is
@@ -22,6 +26,30 @@ _TEMPLATE = resources.files("vexp") / "templates" / "workspace"
 _EXAMPLE_ONLY = {"benches/toy.toml", "models/mock-a.toml", "models/mock-b.toml"}
 
 
+def _merge_existing(rel: str, dst: Path, template_text: str, write: bool = True) -> str:
+    """`vexp init` in a directory that already has this file: keep the file, add only what vexp needs."""
+    text = dst.read_text()
+    if rel == "AGENTS.md":
+        if _CORE_RE.search(text):
+            return "kept; already has the core rules"
+        title, _, rest = text.partition("\n") if text.startswith("# ") else ("# AGENTS.md", "", text)
+        write and dst.write_text(f"{title}\n\n{core_rules()}\n\n## Project rules\n\n"
+                       "<!-- Your existing instructions, kept as they were; they are this project's rules. -->\n"
+                       f"{rest.lstrip(chr(10))}")
+        return "kept; core rules added on top, your text is now the project rules"
+    if rel == ".gitignore":
+        have = {l.strip() for l in text.splitlines()}
+        add = [l for l in template_text.splitlines() if l.strip() and not l.startswith("#") and l.strip() not in have]
+        if add:
+            write and dst.write_text(text.rstrip("\n") + "\n\n# vexp\n" + "\n".join(add) + "\n")
+            return f"kept; added {', '.join(add)}"
+        return "kept"
+    if rel in ("CLAUDE.md", "GEMINI.md") and "AGENTS.md" not in text:
+        write and dst.write_text(text.rstrip("\n") + "\n\n@AGENTS.md\n")
+        return "kept; now points to AGENTS.md"
+    return "kept"
+
+
 def _walk(node, prefix=""):
     for child in node.iterdir():
         rel = f"{prefix}{child.name}"
@@ -31,11 +59,14 @@ def _walk(node, prefix=""):
             yield rel, child
 
 
-def init(target: Path, project: str | None = None, example: bool = False, storage: str | None = None) -> list[str]:
+def init(target: Path, project: str | None = None, example: bool = False, storage: str | None = None,
+         dry_run: bool = False) -> list[str]:
+    """Create the workspace files; `dry_run` only lists what would be created, kept or added to."""
     target = Path(target)
     if (target / "vexp.toml").exists():
         raise ConfigError(f"{target} already has a vexp.toml")
-    target.mkdir(parents=True, exist_ok=True)
+    if not dry_run:
+        target.mkdir(parents=True, exist_ok=True)
     project = project or target.resolve().name
     written = []
     for rel, src in _walk(_TEMPLATE):
@@ -47,9 +78,16 @@ def init(target: Path, project: str | None = None, example: bool = False, storag
         if rel == "vexp.toml" and storage:
             text = text.replace('storage = "./storage"', f'storage = "{storage}"')
         dst = target / rel
-        dst.parent.mkdir(parents=True, exist_ok=True)
-        dst.write_text(text)
-        written.append(rel)
+        if dst.exists():  # an existing project: never overwrite its files
+            note = _merge_existing(rel, dst, text, write=not dry_run)
+            written.append(f"{rel} ({note})")
+            continue
+        if not dry_run:
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            dst.write_text(text)
+        written.append(f"{rel} (new)" if dry_run else rel)
+    if dry_run:
+        return sorted(written)
     for d in ("manifests", "plugins", "experiments", "benches", "models"):
         (target / d).mkdir(exist_ok=True)
     if example:

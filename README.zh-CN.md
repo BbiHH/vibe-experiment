@@ -190,6 +190,31 @@ prompt = "{question}\n{options}\nThink step by step, then end with \"Answer: <le
 
 </details>
 
+### 加到你自己的项目里
+
+**这个仓库是 vexp 的源代码，平时不用在这里面工作。**vexp 是你的 Agent 在*你自己的项目*里使用的工具，就像它用 pytest 或 git 一样。在 Claude Code、Codex 或 Gemini CLI 里打开你的项目，粘贴这段话：
+
+> 在这个项目里接入 vexp，不要破坏任何东西。先用
+> `pip install git+https://github.com/BbiHH/vibe-experiment` 安装，运行 `vexp skill --install --dir .`，
+> 然后读 `vexp skill`，按其中"已有项目"的 setup 流程来做。写任何文件之前，先给我看
+> `vexp init . --dry-run` 会加什么。保留所有已有文件，复用我们已有的数据、冻结样本和评测代码，不要重新造。
+
+之后 Agent 会带着你一步步完成，凡是影响结果的地方都会先问你：
+
+1. 在一个新的 git 分支上，先给你看 dry-run 列表，等你同意后再运行 `vexp init .`。
+2. 让 vexp 指向你已有的东西：数据目录作为 storage，JSONL 作为 bench 数据，已经冻结的样本原样接管（不重新抽样），你的 prompt 和评分代码用插件包一层直接调用。
+3. 问你实验怎么做（解码设置、基线、预算、什么算结论），把你的回答作为项目规则写进 `AGENTS.md`，然后跑一次 smoke 和 `vexp doctor`。
+
+**哪些东西不会被动。**`vexp init` 不会覆盖任何文件：已有的 `AGENTS.md` 会在最前面加上 vexp 的核心规则，你原来的内容保留为项目规则（比核心规则更严格的，以你的为准）；`.gitignore`、`CLAUDE.md`、`GEMINI.md` 只加一两行。你的文件不会被移动、改名、删除或改写，Agent 只提交它新加的文件。
+
+| 什么 | 放在哪 |
+|---|---|
+| vexp 这个工具 | 用 pip 安装（这个仓库是它的源码） |
+| 你的 bench、模型配置、冻结样本、实验记录、`plugins/` | 你项目自己的 git 仓库 |
+| 数据集、图片、模型输出 | 每台机器上的 storage（`vexp.toml` 里的 `[sites.*]`） |
+
+接下来就像上面的 toy 例子那样，直接问 Agent 关于你模型的问题。要用 GPU 服务器，只需再加一个 `[sites.gpu]`，让 Agent 帮你加就行。也可以让它在项目里固定 vexp 的版本（例如写进 `requirements.txt`），让每台机器、每个合作者用的都是同一版。只有你的项目才需要的代码留在项目的 `plugins/` 里；所有项目都用得上的功能，欢迎在这里提 PR。
+
 ## 💡 为什么有效
 
 编程 Agent 很擅长软件工程，而问题恰恰出在这里：给它一个科研问题，它就去造软件。它缺的，是你心里想了、却没说出口的那些话：

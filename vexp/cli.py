@@ -31,8 +31,13 @@ def _csv(s: str) -> list[str]:
 # ------------------------------------------------------------------ verbs
 
 def cmd_init(a):
-    files = scaffold.init(Path(a.dir), a.project, a.example, a.storage)
-    print(f"created workspace {a.dir}:")
+    files = scaffold.init(Path(a.dir), a.project, a.example, a.storage, dry_run=a.dry_run)
+    if a.dry_run:
+        print(f"dry run: nothing written. `vexp init {a.dir}` would do this (existing files are kept):")
+        for f in files:
+            print(f"  {f}")
+        return
+    print(f"workspace ready in {a.dir} (existing files are kept, never overwritten):")
     for f in files:
         print(f"  {f}")
     nxt = "vexp freeze toy && vexp run -b toy -m mock-a,mock-b -s quick && vexp compare mock-a-quick mock-b-quick" if a.example \
@@ -73,8 +78,12 @@ def cmd_list(a):
 def cmd_freeze(a):
     ws = _ws(a)
     for b in _csv(a.bench):
-        rep = manifests.freeze(ws, b, force=a.force, seed=a.seed)
-        print(f"froze {b}: {rep['algorithm']} seed={rep['seed']} pool={rep['pool']}")
+        if a.adopt:
+            rep = manifests.adopt(ws, b, force=a.force)
+            print(f"adopted {b}: existing splits in {rep['adopted_from']} (nesting checked, SHA256SUMS written)")
+        else:
+            rep = manifests.freeze(ws, b, force=a.force, seed=a.seed)
+            print(f"froze {b}: {rep['algorithm']} seed={rep['seed']} pool={rep['pool']}")
         for s, v in rep["splits"].items():
             short = f"  (short by {v['shortfall']})" if v["shortfall"] else ""
             strata = "" if list(v["by_stratum"]) in (["None"], []) else json.dumps(v["by_stratum"])[:100]
@@ -453,12 +462,14 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--project")
     p.add_argument("--storage", help="storage path for the local site (default ./storage, gitignored)")
     p.add_argument("--example", action="store_true", help="add a toy bench, two mock models and toy data")
+    p.add_argument("--dry-run", action="store_true", help="list what would be created, kept or added to; write nothing")
     add("doctor", cmd_doctor, "check the workspace: sites, benches, manifests, models, credentials, agent rules")
     add("list", cmd_list, "list benches (protocols, frozen splits), models and sites")
     p = add("freeze", cmd_freeze, "build and freeze the sample ladder of one or more benches")
     p.add_argument("bench", help="bench name(s), comma-separated")
     p.add_argument("--force", action="store_true")
     p.add_argument("--seed", type=int)
+    p.add_argument("--adopt", action="store_true", help="use the splits already in the spec's `manifests` dir; draw nothing")
     add("budgets", cmd_budgets, "what difference each ladder rung can see (CI half-widths)")
     p = add("run", cmd_run, "run bench x protocol x model x split (comma lists), resumable, then check")
     p.add_argument("-b", "--bench")

@@ -195,3 +195,29 @@ def test_card_drafts_and_indexes_an_experiment(ws_dir, capsys):
     assert "[EXP-001](EXP-001-does-mock-b-beat-mock-a.md)" in index and "pts" in index
     cli.main(["card", "第二个问题", "mock-a-quick"])
     assert (ws_dir / "experiments" / "EXP-002-第二个问题.md").exists()
+
+
+def test_adopt_existing_splits(ws_dir, capsys):
+    """A bench may reuse sample sets frozen earlier (`manifests = <dir>`, `freeze --adopt`)."""
+    import json
+    assert cli.main(["freeze", "toy"]) == 0
+    legacy = ws_dir / "legacy/toy/v1"
+    legacy.mkdir(parents=True)
+    for f in (ws_dir / "manifests/toy").glob("*.jsonl"):             # older tool: no `group` field
+        rows = [json.loads(x) for x in f.read_text().splitlines()]
+        (legacy / f.name).write_text("".join(json.dumps({k: v for k, v in r.items() if k != "group"}) + "\n" for r in rows))
+    spec = (ws_dir / "benches/toy.toml").read_text().replace('name = "toy"', 'name = "old"\nmanifests = "legacy/toy/v1"')
+    (ws_dir / "benches/old.toml").write_text(spec)
+    assert cli.main(["freeze", "old"]) == 2                          # never re-drawn
+    assert cli.main(["freeze", "old", "--adopt"]) == 0
+    assert (legacy / "SHA256SUMS").exists() and not (ws_dir / "manifests/old").exists()
+    assert cli.main(["freeze", "old", "--adopt"]) == 2               # already adopted: needs --force
+    ws = config.load()
+    from vexp import manifests
+    assert [r["sample_id"] for r in manifests.load(ws, "old", "quick")] == \
+           [r["sample_id"] for r in manifests.load(ws, "toy", "quick")]
+    assert manifests.verify(ws, "old") == []
+    assert cli.main(["run", "-b", "old", "-m", "mock-a", "-s", "smoke"]) == 0
+    q = legacy / "quick.jsonl"
+    q.write_text(q.read_text().splitlines()[1] + "\n")              # edited after adoption
+    assert manifests.verify(ws, "old")
