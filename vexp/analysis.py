@@ -71,8 +71,9 @@ def cases(run_dir: Path, which: str = "wrong", stratum: str | None = None, limit
     return out[:limit] if limit else out
 
 
-def compare(a_dir: Path, b_dir: Path) -> dict:
-    """Paired comparison of two runs on their common samples."""
+def compare(a_dir: Path, b_dir: Path, group_of: dict[str, str] | None = None) -> dict:
+    """Paired comparison of two runs on their common samples. With `group_of` (sample -> group, for
+    benches with a group_key) it adds a cluster-bootstrap CI of the difference."""
     A = {p["sample_id"]: p for p in preds(a_dir) if p.get("status") == "ok"}
     B = {p["sample_id"]: p for p in preds(b_dir) if p.get("status") == "ok"}
     ra, rb = read_json(a_dir / "run.json"), read_json(b_dir / "run.json")
@@ -89,7 +90,15 @@ def compare(a_dir: Path, b_dir: Path) -> dict:
             "only_a": len(set(A) - set(B)), "only_b": len(set(B) - set(A)),
             "acc_a": (n11 + len(lost)) / n if n else None, "acc_b": (n11 + len(gained)) / n if n else None,
             "both_right": n11, "both_wrong": n00, "gained": gained, "lost": lost, "same_text": same_text,
-            "p_mcnemar": p, "verdict": stats.verdict(p, len(gained) + len(lost))}
+            "p_mcnemar": p, "verdict": stats.verdict(p, len(gained) + len(lost)),
+            **({"cluster_ci": _cluster_ci(A, B, common, group_of)} if group_of and n else {})}
+
+
+def _cluster_ci(A: dict, B: dict, common: list[str], group_of: dict[str, str]) -> dict:
+    diffs: dict[str, list[int]] = {}
+    for s in common:
+        diffs.setdefault(str(group_of.get(s, s)), []).append(int(B[s]["correct"]) - int(A[s]["correct"]))
+    return stats.cluster_bootstrap_delta(diffs)
 
 
 def compare_text(c: dict, show: int = 10) -> str:
@@ -104,6 +113,10 @@ def compare_text(c: dict, show: int = 10) -> str:
              f"acc A {100 * c['acc_a']:.1f}%  ->  acc B {100 * c['acc_b']:.1f}%   "
              f"(Δ {100 * (c['acc_b'] - c['acc_a']):+.1f} pts)",
              f"exact McNemar p = {c['p_mcnemar']:.3g}  ->  {c['verdict']}",
+             *([f"cluster bootstrap 95% CI of Δ over {c['cluster_ci']['n_groups']} groups: "
+                f"[{100 * c['cluster_ci']['lo']:+.1f}, {100 * c['cluster_ci']['hi']:+.1f}] pts"
+                + ("  (includes 0)" if c['cluster_ci']['lo'] <= 0 <= c['cluster_ci']['hi'] else "")]
+               if c.get("cluster_ci", {}).get("lo") is not None else []),
              f"identical final text on {c['same_text']}/{n} samples"]
     if show:
         if c["gained"]:

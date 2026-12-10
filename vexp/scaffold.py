@@ -88,7 +88,7 @@ group_key = ""                        # e.g. "image_id"; empty = every sample is
 balance_key = ""                      # e.g. "answer" for MCQ
 answer_key = "answer"
 image_key = ""                        # MLLM: field with an image path (under storage) or URL, or a list; empty = text only
-scorer = "mcq_letter"                 # mcq_letter | exact_match | numeric | <plugin>
+scorer = "mcq_letter"                 # mcq_letter | exact_match | numeric | mmlupro_regex | mmmu_mcq | mathvista | anls | llm_judge | <plugin>
 default_protocol = "direct"
 
 [source]
@@ -155,7 +155,7 @@ def bench_from_import(ws_root: Path, name: str, imp: dict) -> Path:
         lines.append(f"options_key = {_q(g['options_key'])}")
     lines += [
         f"image_key = {_q(g['image_key'])}",
-        f"scorer = {_q(g['scorer'])}                 # mcq_letter | exact_match | numeric | <plugin>",
+        f"scorer = {_q(g['scorer'])}                 # mcq_letter | exact_match | numeric | mmmu_mcq | anls | llm_judge | <plugin>",
         'default_protocol = "direct"', "",
         "[source]", f"url = {_q(imp['url'])}", f"revision = {_q(imp['revision'])}", f"license = {_q(imp['license'])}",
         f"config = {_q(imp['config'])}", f"split = {_q(imp['split'])}", "",

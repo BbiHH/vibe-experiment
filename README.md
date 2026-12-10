@@ -183,7 +183,7 @@ stratum_key = "category"              # keep category shares in every rung
 group_key = "image_id"                # never split one image across rungs
 balance_key = "answer"                # keep gold-letter shares (multiple choice)
 image_key = "image"                   # multimodal: path(s) or URL(s); omit for text-only
-scorer = "mcq_letter"                 # mcq_letter | exact_match | numeric | your plugin
+scorer = "mcq_letter"                 # mcq_letter | mmmu_mcq | anls | llm_judge | ... | your plugin
 
 [protocols.direct]
 prompt = "{question}\n{options}\nAnswer with the option's letter."
@@ -464,8 +464,9 @@ it into one project only. Any other agent can read `vexp skill` or the workspace
 <summary><b>What kinds of answers can it score?</b></summary>
 
 Multiple choice (`mcq_letter`: the gold may be a letter, `(C)`, an index or the option's text), exact
-match and numeric answers are built in; anything else is a scorer plugin of a few lines. Open-ended
-answers that need an LLM judge are on the roadmap.
+match and numeric answers are built in, plus the official parsers of MMLU-Pro, MMMU and MathVista,
+ANLS for document VQA, and an LLM judge for open-ended answers (`scorer = "llm_judge"`, verdicts
+cached). Anything else is a scorer plugin of a few lines.
 </details>
 
 <details>
@@ -503,7 +504,8 @@ plugins, remote sites, the agent skill. Next, aimed at making setup even shorter
 - [ ] shareable bench recipes: someone already set up MMMU, so you don't have to
 - [ ] `--json` and a quiet mode on every verb
 - [ ] **personal probe sets**: your own prompts, growing from the failures you find
-- [ ] LLM-judge scorers, model-server start/stop within a GPU budget
+- [x] LLM-judge scorer with a verdict cache, official parsers for MMLU-Pro / MMMU / MathVista / ANLS
+- [ ] model-server start/stop within a GPU budget
 - [ ] a measured comparison of the same agent with and without vexp (tokens, time, correctness)
 
 More in [docs/ROADMAP.md](docs/ROADMAP.md).
@@ -524,6 +526,6 @@ Ideas, issues and PRs are very welcome.
 
 **License:** MIT. Benchmarks keep their own licenses; vibe-experiment stores sample ids and your configs, never benchmark data.
 
-**Changelog:** 0.1.0, first public version: agent skill (`vexp skill`), Hugging Face import (`new-bench --from`), experiment cards (`vexp card`), model-output reuse by input with re-scoring, `mcq_letter` accepts `(C)` / index / option-text golds and `options_key`, ladders (`ladder_v1`, `ladder_v2` with answer balancing), freeze / verify, reuse across rungs, protocols and plugins, OpenAI-compatible (text + images) and mock models, resumable runs, checks, paired comparison with exact McNemar, `--on <site>` ssh gateway, versioned agent rules.
+**Changelog:** 0.1.0, first public version: agent skill (`vexp skill`), Hugging Face import (`new-bench --from`), experiment cards (`vexp card`), model-output reuse by input with re-scoring, `mcq_letter` accepts `(C)` / index / option-text golds and `options_key`, ladders (`ladder_v1`, `ladder_v2` with answer balancing), freeze / verify, reuse across rungs, protocols and plugins, OpenAI-compatible (text + images) and mock models, resumable runs, checks, paired comparison with exact McNemar, `--on <site>` ssh gateway, versioned agent rules. Extracted from binbench: official scorers (`mmlupro_regex`, `mmmu_mcq`, `mathvista`, `anls`), `llm_judge` with a verdict cache (the judge model's identity joins the run-identity hash only for benches with a `[judge]`; every other run id is unchanged), `max_per_group` (applied before the ladder is drawn; recorded in `report.json`), multi-file `data`, model `like`, cluster-bootstrap CI in `compare`, `empty_output` check.
 
 </sub>

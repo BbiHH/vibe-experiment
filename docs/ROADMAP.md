@@ -7,8 +7,9 @@ rule that decides what does *not* come in.
 
 Being light is the product. The core stays standard-library only and small enough to read in an
 afternoon: ladders, runner, scorers, stats, checks, verbs, agent rules. Anything heavy (model
-serving, LLM judges, image processing, adapters for official evaluation code) is an optional extra
-or a plugin, never a core dependency. A feature that makes vibe-experiment feel like an eval harness is
+serving, image processing, adapters for official evaluation code) is an optional extra or a plugin,
+never a core dependency. (The LLM judge made it into the core because it is small and needs nothing
+new: a judge is just another model spec.) A feature that makes vibe-experiment feel like an eval harness is
 the wrong feature.
 
 ## Next (v0.2): the first 30 minutes
@@ -22,7 +23,8 @@ one sitting, with their agent doing most of the work.
 - **Probe sets**: your own prompts as a first-class bench, with or without gold answers (rule checks,
   an LLM judge, or labels you add by hand). `capture` copies interesting cases from any run into a
   personal probe set, so the failures you find become the tests you keep.
-- **LLM-judge scorers** with a verdict cache, the judge recorded as part of the run identity.
+- **LLM-judge scorers** (shipped in 0.1: `scorer = "llm_judge"` with a verdict cache, the judge in the
+  run identity): next, official judge prompts as ready-made bench recipes.
 - **`--json` and a quiet mode on every verb**, stable exit codes, so agents read results, never parse
   text, and spend as few tokens as possible doing it.
 - **Agent skills** (shipped in 0.1: `vexp skill --install`): next, slash commands for the common
@@ -38,14 +40,13 @@ one sitting, with their agent doing most of the work.
   with CIs, so "where does it fail" becomes a table instead of anecdotes.
 - **Experiment cards** (shipped in 0.1: `vexp card`): next, a `DECISIONS.md` for what the researcher
   decided and when, linked from the cards.
-- **Rescoring** (shipped in 0.1: outputs are reused by input and re-scored): next, LLM-judge verdicts
-  cached the same way.
+- **Rescoring** (shipped in 0.1: outputs are reused by input and re-scored, judge verdicts cached).
 - **Job records and `query`**: one record per batch of runs, and a filter over samples that replaces
   ad-hoc scripts.
 - **Model-server lifecycle** (extra): start and stop vLLM / SGLang within a site's GPU budget, and
   plans that chain serve, run, stop, check.
-- **Clustered statistics**: a cluster bootstrap for paired comparisons when samples share an image or
-  passage.
+- **Clustered statistics** (shipped in 0.1: a cluster-bootstrap CI in `compare` for benches with a
+  `group_key`): next, clustered CIs on single-run accuracies.
 
 ## Later
 

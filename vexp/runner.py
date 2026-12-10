@@ -25,15 +25,18 @@ from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
-from . import __version__, benches, manifests, models, stats
+from . import __version__, benches, judge, manifests, models, stats
 from .config import Workspace
 from .io import append_jsonl, read_json, read_jsonl, sha256_text, stable_hash, write_json, write_jsonl
 from .registry import SCORERS
 
 
-def run_identity(spec: dict, protocol: str, mspec: dict, manifest_sha: str) -> str:
-    return stable_hash({"bench": spec["_hash"], "protocol": protocol, "model": mspec["_identity"],
-                        "manifest": manifest_sha, "scorer": spec["scorer"]})[:10]
+def run_identity(spec: dict, protocol: str, mspec: dict, manifest_sha: str, judge_identity: str | None = None) -> str:
+    ident = {"bench": spec["_hash"], "protocol": protocol, "model": mspec["_identity"],
+             "manifest": manifest_sha, "scorer": spec["scorer"]}
+    if judge_identity:  # only benches with a [judge]: run ids of every other bench are unchanged
+        ident["judge"] = judge_identity
+    return stable_hash(ident)[:10]
 
 
 def run_id_for(ws: Workspace, bench: str, model: str, split: str, protocol: str | None = None) -> tuple[str, dict, dict, str]:
@@ -41,7 +44,7 @@ def run_id_for(ws: Workspace, bench: str, model: str, split: str, protocol: str 
     protocol = protocol or benches.default_protocol(spec)
     mspec = models.load_spec(ws, model)
     sha = manifests.checksum(ws, bench, split)
-    rid = f"{bench}-{protocol}-{model}-{split}-{run_identity(spec, protocol, mspec, sha)}"
+    rid = f"{bench}-{protocol}-{model}-{split}-{run_identity(spec, protocol, mspec, sha, judge.identity(ws, spec))}"
     return rid, spec, mspec, protocol
 
 
@@ -56,6 +59,8 @@ def metrics_of(preds: list[dict], n_total: int) -> dict:
     return {"n_total": n_total, "n_scored": len(ok), "n_error": sum(p.get("status") == "error" for p in preds),
             "n_missing": n_total - len(preds), "n_unparsed": sum(p.get("parse_status") == "unparsed" for p in ok),
             "correct": k, "accuracy": (k / len(ok)) if ok else None, "ci95": [lo, hi],
+            **({"mean_score": sum(p["score"] for p in ok if "score" in p) / sum("score" in p for p in ok)}
+               if any("score" in p for p in ok) else {}),
             "by_stratum": {s: {"correct": c, "n": n, "accuracy": c / n} for s, (c, n) in sorted(by.items())}}
 
 
@@ -93,6 +98,9 @@ def _reusable(ws: Workspace, out: Path, model_identity: str) -> dict[str, tuple[
 def run(ws: Workspace, bench: str, model: str, split: str, protocol: str | None = None,
         concurrency: int | None = None, log=print) -> Path:
     rid, spec, mspec, protocol = run_id_for(ws, bench, model, split, protocol)
+    jd = judge.setup(ws, spec)
+    if jd:
+        spec = {**spec, "_judge": jd}
     out = ws.runs_dir / rid
     out.mkdir(parents=True, exist_ok=True)
     manifest = manifests.load(ws, bench, split)
@@ -101,7 +109,10 @@ def run(ws: Workspace, bench: str, model: str, split: str, protocol: str | None 
     if missing:
         raise RuntimeError(f"{len(missing)} manifest ids are not in the data file (data changed after freeze?): {missing[:5]}")
     pred_path = out / "predictions.jsonl"
-    done = {sid: r for sid, r in _latest(pred_path).items() if r.get("status") == "ok"}
+    latest0 = _latest(pred_path)
+    done = {sid: r for sid, r in latest0.items() if r.get("status") == "ok"}
+    # outputs whose scoring failed (e.g. judge down): re-score them, never call the model again
+    score_failed = {sid: r for sid, r in latest0.items() if r.get("status") == "error" and r.get("stage") == "score"}
     todo = [r for r in manifest if r["sample_id"] not in done]
     reused = rescored = 0
     scorer = SCORERS[spec["scorer"]]
@@ -112,7 +123,9 @@ def run(ws: Workspace, bench: str, model: str, split: str, protocol: str | None 
         for row in todo:
             s = by_id[row["sample_id"]]
             prompt, extra = benches.render(spec, protocol, s, ws)
-            hit = pool.get(input_hash(prompt, extra))
+            ih = input_hash(prompt, extra)
+            own = score_failed.get(row["sample_id"])
+            hit = (own, rid, None) if own and own.get("input_hash") == ih else pool.get(ih)
             if not hit:
                 keep.append(row)
                 continue
@@ -120,12 +133,16 @@ def run(ws: Workspace, bench: str, model: str, split: str, protocol: str | None 
             rec = {k: prev[k] for k in ("prompt_hash", "input_hash", "status", "response", "finish_reason", "usage")
                    if k in prev}
             rec.update({"sample_id": s["sample_id"], "stratum": row.get("stratum"),
-                        **scorer(prev.get("response", ""), s, spec), "gold": s.get(answer_key),
-                        "latency_s": 0.0, "reused_from": src})
+                        "gold": s.get(answer_key), "latency_s": 0.0, "reused_from": src})
+            try:
+                rec.update({**scorer(prev.get("response", ""), s, spec), "status": "ok"})
+            except Exception as e:  # scoring failed (judge down): an error, retried on resume
+                rec.update({"status": "error", "stage": "score", "error": f"{type(e).__name__}: {e}"})
             append_jsonl(pred_path, rec)
-            done[row["sample_id"]] = rec
-            reused += 1
-            rescored += how != (spec["scorer"], spec["_hash"])
+            if rec["status"] == "ok":
+                done[row["sample_id"]] = rec
+                reused += 1
+                rescored += how != (spec["scorer"], spec["_hash"])
         todo = keep
     started = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
     note = f" ({reused} model outputs reused" + (f", {rescored} re-scored with the current scorer" if rescored else "") + ")" if reused else ""
@@ -141,13 +158,16 @@ def run(ws: Workspace, bench: str, model: str, split: str, protocol: str | None 
         t0 = time.time()
         try:
             res = call(prompt, {**extra, "_sample": s, "_gold": s.get(answer_key), "_spec": spec})
-            sc = scorer(res.get("text", ""), s, spec)
-            rec.update({"status": "ok", "response": res.get("text", ""), **sc,
-                        "gold": s.get(answer_key), "finish_reason": res.get("finish_reason"),
-                        "usage": res.get("usage", {})})
         except Exception as e:  # infrastructure error: recorded, retried on resume, never scored
             rec.update({"status": "error", "error": f"{type(e).__name__}: {e}",
                         "trace": traceback.format_exc(limit=3)})
+        else:
+            rec.update({"response": res.get("text", ""), "gold": s.get(answer_key),
+                        "finish_reason": res.get("finish_reason"), "usage": res.get("usage", {})})
+            try:
+                rec.update({**scorer(res.get("text", ""), s, spec), "status": "ok"})
+            except Exception as e:  # scoring failed (judge down): output kept, re-scored on resume
+                rec.update({"status": "error", "stage": "score", "error": f"{type(e).__name__}: {e}"})
         rec["latency_s"] = round(time.time() - t0, 3)
         with lock:
             append_jsonl(pred_path, rec)
@@ -170,11 +190,13 @@ def run(ws: Workspace, bench: str, model: str, split: str, protocol: str | None 
             "bench_spec_hash": spec["_hash"], "model_identity": mspec["_identity"],
             "model_spec": {k: v for k, v in mspec.items() if not k.startswith("_")},
             "source": spec.get("source", {}), "site": ws.site.name, "vexp_version": __version__,
+            **({"judge": {"model": jd["mspec"]["name"], "identity": jd["mspec"]["_identity"]}} if jd else {}),
             "started": prev.get("started", started),
             "finished": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"),
             "concurrency": n, "metrics": metrics_of(final, len(manifest))}
     write_json(out / "run.json", meta)
     m = meta["metrics"]
     acc = "n/a" if m["accuracy"] is None else f"{m['accuracy']:.3f} [{m['ci95'][0]:.3f}, {m['ci95'][1]:.3f}]"
-    log(f"[vexp] done {rid}: acc {acc}  scored {m['n_scored']}/{m['n_total']}  errors {m['n_error']}")
+    ms = f"  mean score {m['mean_score']:.3f}" if "mean_score" in m else ""
+    log(f"[vexp] done {rid}: acc {acc}{ms}  scored {m['n_scored']}/{m['n_total']}  errors {m['n_error']}")
     return out

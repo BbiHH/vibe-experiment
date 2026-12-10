@@ -14,6 +14,7 @@ import time
 from pathlib import Path
 
 from . import __version__, analysis, benches, checks, config, manifests, models, records, remote, runner, scaffold, stats
+from .io import read_json
 from .registry import load_plugins
 
 
@@ -148,7 +149,15 @@ def cmd_cases(a):
 
 def cmd_compare(a):
     ws = _ws(a)
-    c = analysis.compare(analysis.resolve(ws, a.a), analysis.resolve(ws, a.b))
+    da, db = analysis.resolve(ws, a.a), analysis.resolve(ws, a.b)
+    group_of = None
+    try:  # questions sharing an image / passage are not independent: add a cluster-bootstrap CI
+        spec = benches.load_spec(ws, read_json(da / "run.json")["bench"])
+        if spec.get("group_key"):
+            group_of = {s["sample_id"]: s.get(spec["group_key"]) for s in benches.load_samples(ws, spec)}
+    except Exception:  # bench spec or data not on this site: plain McNemar only
+        group_of = None
+    c = analysis.compare(da, db, group_of)
     if a.json:
         print(json.dumps(c, indent=2))
     else:

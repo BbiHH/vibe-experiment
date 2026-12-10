@@ -7,6 +7,8 @@ old checksums are printed so the change is visible in the diff.
 """
 from __future__ import annotations
 
+import hashlib
+
 from pathlib import Path
 
 from . import benches, splits
@@ -26,9 +28,10 @@ def freeze(ws: Workspace, bench: str, force: bool = False, seed: int | None = No
     if (d / "SHA256SUMS").exists() and not force:
         raise ConfigError(f"manifests/{bench} is already frozen; pass --force to rebuild (changes every later comparison)")
     samples = benches.load_samples(ws, spec)
+    seed = ws.seed if seed is None else seed
+    samples, capped = cap_per_group(samples, spec.get("group_key"), spec.get("max_per_group"), seed)
     budgets = dict(spec.get("budgets", ws.budgets))
     holdout = int(spec.get("holdout", ws.holdout))
-    seed = ws.seed if seed is None else seed
     out, report = splits.make_ladder(samples, budgets, holdout, seed, spec.get("stratum_key"),
                                      spec.get("group_key"), spec.get("balance_key"))
     probs = splits.check_ladder(out)
@@ -38,10 +41,31 @@ def freeze(ws: Workspace, bench: str, force: bool = False, seed: int | None = No
     for split, rows in out.items():
         write_jsonl(d / f"{split}.jsonl", rows)
     report.update({"bench": bench, "source": spec.get("source", {}), "data": spec["data"], "spec_hash": spec["_hash"]})
+    if capped:
+        report["group_cap"] = {"max_per_group": spec["max_per_group"], "excluded": capped}
     write_json(d / "report.json", report)
     sums = {f"{s}.jsonl": sha256_file(d / f"{s}.jsonl") for s in out}
     (d / "SHA256SUMS").write_text("".join(f"{h}  {n}\n" for n, h in sorted(sums.items())))
     return report
+
+
+def cap_per_group(samples: list[dict], group_key: str | None, k: int | None, seed: int) -> tuple[list[dict], int]:
+    """Bench option `max_per_group`: keep at most k samples per group (e.g. one image carrying dozens
+    of questions), chosen by sha256(seed:sample_id), so a 32-sample rung is not a handful of images.
+    Applied before the ladder is drawn; the number excluded goes into report.json.
+    Ported from binbench minibench/benches/standard.py @7320e2a (cap_per_group)."""
+    if not k:
+        return samples, 0
+    if not group_key:
+        raise ConfigError("max_per_group needs a group_key")
+    by: dict[str, list[dict]] = {}
+    for s in samples:
+        by.setdefault(str(s.get(group_key)), []).append(s)
+    keep = set()
+    for grp in by.values():
+        grp = sorted(grp, key=lambda s: hashlib.sha256(f"{seed}:{s['sample_id']}".encode()).hexdigest())
+        keep.update(s["sample_id"] for s in grp[:int(k)])
+    return [s for s in samples if s["sample_id"] in keep], len(samples) - len(keep)
 
 
 def splits_of(ws: Workspace, bench: str) -> list[str]:

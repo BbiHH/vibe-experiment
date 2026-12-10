@@ -5,12 +5,16 @@ purpose, so every number says how precise it is:
 - `mcnemar(n01, n10)`: exact two-sided McNemar test for two runs on the SAME samples. Paired
   comparison uses only the samples that flipped, so it sees much smaller differences than comparing
   two independent accuracies.
+- `cluster_bootstrap_delta(...)`: 95% CI of a paired accuracy difference that resamples whole groups
+  (images, passages), for benches whose samples share a `group_key`: McNemar assumes independent
+  samples, which questions on one image are not.
 - `halfwidth(n)`: worst-case (p = 0.5) 95% half-width; `vexp budgets` prints it per budget so you
   know what difference each rung of the ladder can and cannot see.
 """
 from __future__ import annotations
 
 import math
+import random
 
 Z95 = 1.959963984540054
 
@@ -55,3 +59,18 @@ def verdict(p: float, n_disc: int) -> str:
     if p < 0.05:
         return "likely difference"
     return "not distinguishable at this budget (go up the ladder)"
+
+
+def cluster_bootstrap_delta(diffs: dict[str, list[int]], reps: int = 2000, seed: int = 0) -> dict:
+    """diffs: group -> per-sample (B correct - A correct). 95% percentile CI of the mean difference,
+    resampling groups with replacement. Ported from binbench minibench/metrics.py @7320e2a."""
+    ids = sorted(diffs)
+    if len(ids) < 2:
+        return {"lo": None, "hi": None, "n_groups": len(ids)}
+    rng = random.Random(seed)
+    vals = []
+    for _ in range(reps):
+        d = [x for g in (rng.choice(ids) for _ in ids) for x in diffs[g]]
+        vals.append(sum(d) / len(d))
+    vals.sort()
+    return {"lo": vals[int(0.025 * reps)], "hi": vals[int(0.975 * reps) - 1], "n_groups": len(ids), "reps": reps}

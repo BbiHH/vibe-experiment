@@ -9,3 +9,4 @@ __version__ = "0.1.0"
 from .registry import register_model_kind, register_protocol, register_scorer  # noqa: E402,F401
 from . import scorers as _scorers  # noqa: E402,F401  (registers built-in scorers)
 from . import models as _models  # noqa: E402,F401  (registers built-in model kinds)
+from . import judge as _judge  # noqa: E402,F401  (registers the llm_judge scorer)

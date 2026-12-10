@@ -73,6 +73,13 @@ def _unparsed(ws, meta, preds):
     return Finding("unparsed", lvl, f"{len(bad)} unparsed ({100 * rate:.1f}%)", bad)
 
 
+@run_check("empty_output")
+def _empty(ws, meta, preds):
+    ok = [p for p in preds if p.get("status") == "ok"]
+    bad = [p["sample_id"] for p in ok if not (p.get("response") or "").strip()]
+    return Finding("empty_output", "WARN" if bad else "PASS", f"{len(bad)} empty replies", bad)
+
+
 @run_check("truncated")
 def _truncated(ws, meta, preds):
     ok = [p for p in preds if p.get("status") == "ok"]

@@ -45,7 +45,18 @@ def load_spec(ws: Workspace, name: str) -> dict:
     if not p.exists():
         raise ConfigError(f"unknown model {name!r} (have: {', '.join(model_names(ws)) or 'none'})")
     spec = tomllib.loads(p.read_text())
-    spec.setdefault("name", name)
+    seen = [name]
+    while spec.get("like"):  # `like = "other"`: start from models/other.toml, override what is set here
+        base = spec.pop("like")
+        if base in seen:
+            raise ConfigError(f"models/{name}.toml: `like` loops through {' -> '.join(seen + [base])}")
+        bp = ws.path("models", f"{base}.toml")
+        if not bp.exists():
+            raise ConfigError(f"models/{seen[-1]}.toml: like = {base!r}, but models/{base}.toml does not exist")
+        seen.append(base)
+        spec = {**tomllib.loads(bp.read_text()), **spec}
+        spec.pop("name", None)
+    spec["name"] = name
     if spec.get("kind") not in MODEL_KINDS:
         raise ConfigError(f"models/{name}.toml: kind {spec.get('kind')!r} not registered (have: {', '.join(sorted(MODEL_KINDS))})")
     for k in spec:

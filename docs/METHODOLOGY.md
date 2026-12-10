@@ -66,6 +66,11 @@ n = 32, 9.4 at 64, 4.7 at 128).
 Read the flipped samples (`vexp cases`) before reading the p-value: the content of the flips is
 usually the finding.
 
+McNemar treats samples as independent. Questions about the same image or passage are not: when a
+bench sets `group_key`, `vexp compare` also prints a 95% cluster-bootstrap interval of the difference
+that resamples whole groups. If that interval includes 0 while McNemar says "likely", the effect may
+come from a few groups; climb a rung before believing it.
+
 ### Strata
 `vexp table --by-stratum` shows per-category accuracy. With 7 samples per category on `quick`,
 treat it as a pointer to where to look, not as a per-category result.

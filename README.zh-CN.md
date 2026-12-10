@@ -169,7 +169,7 @@ stratum_key = "category"              # 每一档保持类别比例
 group_key = "image_id"                # 同一张图的题不拆到不同分档
 balance_key = "answer"                # 保持标准答案选项的比例（选择题）
 image_key = "image"                   # 多模态：图像路径或 URL（可以是列表）；纯文本就不写
-scorer = "mcq_letter"                 # mcq_letter | exact_match | numeric | 你的插件
+scorer = "mcq_letter"                 # mcq_letter | mmmu_mcq | anls | llm_judge | ... | 你的插件
 
 [protocols.direct]
 prompt = "{question}\n{options}\nAnswer with the option's letter."
@@ -419,7 +419,7 @@ Claude Code（`~/.claude/skills`），以及 Codex 和 Gemini CLI（`~/.agents/s
 <details>
 <summary><b>能给哪些类型的答案打分？</b></summary>
 
-内置选择题（`mcq_letter`：标准答案可以是字母、`(C)`、下标或选项原文）、精确匹配和数值题；其他类型写一个几行的打分插件就行。需要 LLM judge 的开放式回答在路线图上。
+内置选择题（`mcq_letter`：标准答案可以是字母、`(C)`、下标或选项原文）、精确匹配和数值题，另有 MMLU-Pro、MMMU、MathVista 的官方解析器、文档问答用的 ANLS，以及给开放式回答用的 LLM judge（`scorer = "llm_judge"`，判分结果会缓存）。其他类型写一个几行的打分插件就行。
 </details>
 
 <details>
@@ -451,7 +451,8 @@ Claude Code（`~/.claude/skills`），以及 Codex 和 Gemini CLI（`~/.agents/s
 - [ ] 可分享的 bench 配方：别人已经配好了 MMMU，你就不用再配
 - [ ] 所有命令支持 `--json` 和安静模式
 - [ ] **个人 probe 集**：你自己的 prompt，从你发现的错题里不断积累
-- [ ] LLM judge 打分、在 GPU 预算内启停模型服务
+- [x] LLM judge 打分（判分结果缓存），MMLU-Pro / MMMU / MathVista / ANLS 官方解析器
+- [ ] 在 GPU 预算内启停模型服务
 - [ ] 一份实测对比：同一个 Agent 用和不用 vexp，各消耗多少 token、多少时间、结论对不对
 
 详见 [docs/ROADMAP.md](docs/ROADMAP.md)。

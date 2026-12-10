@@ -32,7 +32,9 @@ vexp list               # benches (protocols, frozen splits), models, sites
 
 Missing a bench? `vexp new-bench <name> --from hf:<org>/<dataset>` imports a Hugging Face split
 (rows and images into storage, a pre-filled spec with guessed keys); otherwise `vexp new-bench <name>`
-writes a stub. Missing a model? `vexp new-model <org/name>`. Then `vexp freeze <bench>`. **New benches, protocols, model settings and scorers change
+writes a stub. Use the benchmark's official parser if it is built in (`mmlupro_regex`, `mmmu_mcq`,
+`mathvista`, `anls`); open-ended answers: `scorer = "llm_judge"` with a `[judge]` block. Missing a model?
+`vexp new-model <org/name>`; a new checkpoint of a registered model: `like = "<model>"` plus its `model`. Then `vexp freeze <bench>`. **New benches, protocols, model settings and scorers change
 results: state the key values and get the user's yes before running them.** Existing ones need no
 permission.
 

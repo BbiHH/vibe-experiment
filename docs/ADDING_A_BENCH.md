@@ -20,15 +20,16 @@
 
    | Key | Meaning |
    |---|---|
-   | `data` | path relative to the site's storage (or absolute) |
+   | `data` | path relative to the site's storage (or absolute); a list of paths reads several parts as one bench (e.g. Easy / Medium / Hard) |
    | `id_key` | field that becomes `sample_id` (must be unique) |
    | `stratum_key` | field whose shares every budget keeps (task type, difficulty, source); empty = none |
    | `group_key` | field whose groups are never split (image, passage, a question's rotations); empty = none |
+   | `max_per_group` | keep at most this many samples per group before drawing the ladder (one image with 30 questions would otherwise fill a rung) |
    | `balance_key` | `answer` for multiple choice: keep gold-letter shares in every budget |
    | `answer_key` | gold answer field (for `mcq_letter`: a letter, `(C)`, a 0-based index or the option's text) |
    | `options_key` | list field rendered by `{options}` as A./B./...; default `options` |
    | `image_key` | multimodal: field holding an image path (relative to storage) or URL, or a list of them; omit for text-only |
-   | `scorer` | `mcq_letter`, `exact_match`, `numeric`, or a plugin |
+   | `scorer` | built in: `mcq_letter`, `exact_match`, `numeric`, `mmlupro_regex`, `mmmu_mcq`, `mathvista`, `anls`, `llm_judge` (see Scorers); or a plugin |
    | `budgets`, `holdout` | optional per-bench override of the workspace defaults |
    | `[protocols.<name>]` | `prompt` (Python format string over sample fields; `{options}` renders A./B./...), optional `system`, optional `transform` (a registered protocol plugin) |
 
@@ -78,6 +79,15 @@ temperature = 0.0
 max_tokens = 1024
 ```
 
+A new checkpoint with the same settings is two lines; `like` copies another spec and overrides what you
+set (chains are allowed, loops are refused):
+
+```toml
+# models/ckpt-1200.toml
+like = "qwen2.5-7b-instruct"
+model = "my-org/qwen2.5-7b-sft-ckpt-1200"
+```
+
 Settings that change outputs (`model`, `temperature`, `top_p`, `max_tokens`, `seed`, `system`) form
 the model identity in the run id; transport settings (`base_url`, `timeout_s`) do not, so moving a
 server does not orphan your runs.
@@ -98,3 +108,48 @@ def hf_local(spec):
 A scorer returns `{"parsed", "parse_status", "correct"}`. It never guesses: no extractable answer means
 `unparsed`, scored wrong and counted separately (where an official script picks a random option,
 record `unparsed` instead and note the deviation).
+
+### Built-in scorers
+
+| scorer | for | source |
+|---|---|---|
+| `mcq_letter` | multiple choice, strict letter parser | vexp |
+| `exact_match` | short answers, case and whitespace insensitive; gold may be a list | vexp |
+| `numeric` | last number, within `tolerance` | vexp |
+| `mmlupro_regex` | MMLU-Pro | official regexes, TIGER-AI-Lab/MMLU-Pro `evaluate_from_local.py` @f418b116 |
+| `mmmu_mcq` | MMMU-style multiple choice (letter, `(B)` or option text in long replies) | MMMU `eval_utils.py` @b26bdefc |
+| `mathvista` | MathVista (`question_type`, `answer_type`, `precision`, `choices`) | MathVista `calculate_score.py` @24b14781 normalisation; no GPT extraction |
+| `anls` | DocVQA / InfographicVQA; `score` = ANLS, reported as `mean_score` | lmms-eval `metrics.py` @4be7ee0e |
+| `llm_judge` | open-ended answers no rule can check | your judge prompt (below) |
+
+Upstream random-choice fallbacks are removed in every port: no answer is `unparsed`.
+
+A scorer may also return `score` (a float in [0, 1], e.g. ANLS): runs then report its mean as
+`mean_score` next to accuracy.
+
+### LLM judge
+
+The judge is an ordinary model spec; the bench says how to ask it:
+
+```toml
+scorer = "llm_judge"
+
+[judge]
+model = "deepseek-chat"                 # models/deepseek-chat.toml
+system = "You grade answers."           # optional
+prompt = """Question: {question}
+Ground truth: {gold}
+Prediction: {prediction}
+Reply "Score: 1" if they match in meaning, else "Score: 0"."""
+extract = "<answer>(.*?)</answer>"      # optional: no match -> unparsed, no judge call
+verdict = 'score\s*[:：]\s*([01])'       # optional (default); last match, "1" = correct
+```
+
+- `{prediction}` is the extracted answer, `{gold}` the sample's answer; any other `{field}` comes from
+  the sample. Copy an official judge prompt verbatim when one exists, and cite it.
+- The `[judge]` block is part of the bench spec and the judge model's identity is part of the run id:
+  a different judge never mixes with older runs.
+- Every verdict is cached in `<storage>/judge_cache/`; re-scoring and climbing the ladder never pay for
+  a verdict twice. `VEXP_JUDGE_OFFLINE=1` forbids new judge calls.
+- If the judge is down or replies without a verdict, the sample is an error, not a score. The
+  model's answer is kept, and re-running the same command re-scores it without calling the model.

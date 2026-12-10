@@ -63,16 +63,21 @@ def load_spec(ws: Workspace, name: str) -> dict:
 
 
 def load_samples(ws: Workspace, spec: dict) -> list[dict]:
-    p = ws.resolve_data(spec["data"])
-    if not p.exists():
-        raise ConfigError(f"bench {spec['name']}: data file not found on site {ws.site.name}: {p}")
-    rows = read_jsonl(p)
+    """Samples of a bench. `data` is one JSONL file or a list of them (e.g. the Easy / Medium / Hard
+    parts of one benchmark), read in order; ids must be unique across files."""
+    files = spec["data"] if isinstance(spec["data"], list) else [spec["data"]]
+    rows = []
+    for f in files:
+        p = ws.resolve_data(f)
+        if not p.exists():
+            raise ConfigError(f"bench {spec['name']}: data file not found on site {ws.site.name}: {p}")
+        rows += read_jsonl(p)
     idk = spec.get("id_key", "id")
     out, seen = [], set()
     for i, r in enumerate(rows):
         sid = str(r.get(idk, i))
         if sid in seen:
-            raise ConfigError(f"bench {spec['name']}: duplicate id {sid!r} in {p}")
+            raise ConfigError(f"bench {spec['name']}: duplicate id {sid!r} in {', '.join(map(str, files))}")
         seen.add(sid)
         out.append({**r, "sample_id": sid})
     return out
