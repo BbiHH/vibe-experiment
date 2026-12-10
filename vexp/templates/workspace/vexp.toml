@@ -1,0 +1,31 @@
+# vibe-experiment workspace config. The framework never assumes where anything lives: this file says.
+#   workspace = this directory (a git repo you own; small text files)
+#   storage   = datasets, model weights, runs, logs (large; never in git); one path per site
+
+[project]
+name = "__PROJECT__"
+
+# One [sites.<name>] per machine this workspace is checked out on.
+# Current site = $VEXP_SITE, else defaults.site.
+[sites.local]
+role = "dev"                  # dev: unit tests and small CPU checks only
+storage = "./storage"         # gitignored by default; point it anywhere
+
+# [sites.gpu]
+# host = "my-gpu-box"         # an alias from your own ~/.ssh/config
+# role = "compute"
+# workspace = "/abs/path/to/__PROJECT__"     # the checkout of THIS repo on that host
+# storage = "/abs/path/to/storage"           # data, models, runs there (can be a shared disk)
+# gpu_limit = 4                              # agents never use more at once
+
+[defaults]
+site = "local"
+seed = 0
+holdout = 128
+concurrency = 8
+budgets = { smoke = 4, quick = 32, standard = 64, validation = 128 }
+
+[checks]                      # thresholds for `vexp check` (WARN above these)
+max_unparsed_rate = 0.05
+max_truncated_rate = 0.02
+max_answer_share = 0.6

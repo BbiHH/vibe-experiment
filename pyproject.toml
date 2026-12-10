@@ -1,0 +1,28 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "vibe-experiment"
+version = "0.1.0"
+description = "Vibe-experiment, don't vibe-engineer: a plug-in for Claude Code, Codex and Gemini CLI that keeps LLM and MLLM experiments quick, reusable and trustworthy."
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "MIT" }
+dependencies = []  # standard library only
+
+[project.optional-dependencies]
+dev = ["pytest>=7"]
+
+[project.scripts]
+vibe-experiment = "vexp.cli:main"
+vexp = "vexp.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["vexp*"]
+
+[tool.setuptools.package-data]
+vexp = ["templates/workspace/**/*", "templates/workspace/.gitignore", "templates/skill/*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

@@ -1,0 +1,56 @@
+"""Extension points. A workspace adds its own scorers, protocols and model kinds by dropping a
+Python file into `<workspace>/plugins/`; every `*.py` there is imported once per command.
+
+    # plugins/my_protocols.py
+    from vexp import register_scorer, register_protocol, register_model_kind
+
+    @register_protocol("crop_center")
+    def crop_center(sample, prompt, spec):          # -> (prompt, extra inputs for the model)
+        return prompt, {"images": [center_crop(sample["image"])]}
+
+Keep unpublished methods in the workspace (private); the framework only defines the interface.
+"""
+from __future__ import annotations
+
+import importlib.util
+import sys
+from pathlib import Path
+
+SCORERS: dict = {}
+PROTOCOLS: dict = {}
+MODEL_KINDS: dict = {}
+_loaded: set = set()
+
+
+def _reg(table: dict, kind: str):
+    def outer(name: str):
+        def deco(fn):
+            if name in table and table[name] is not fn:
+                raise ValueError(f"{kind} {name!r} is already registered")
+            table[name] = fn
+            return fn
+        return deco
+    return outer
+
+
+register_scorer = _reg(SCORERS, "scorer")
+register_protocol = _reg(PROTOCOLS, "protocol")
+register_model_kind = _reg(MODEL_KINDS, "model kind")
+
+
+def load_plugins(workspace_root: Path) -> list[str]:
+    d = Path(workspace_root) / "plugins"
+    names = []
+    if not d.is_dir():
+        return names
+    for f in sorted(d.glob("*.py")):
+        key = str(f.resolve())
+        names.append(f.stem)
+        if key in _loaded:
+            continue
+        spec = importlib.util.spec_from_file_location(f"vexp_plugin_{f.stem}", f)
+        mod = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = mod
+        spec.loader.exec_module(mod)
+        _loaded.add(key)
+    return names

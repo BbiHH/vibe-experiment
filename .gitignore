@@ -1,0 +1,14 @@
+__pycache__/
+*.pyc
+*.egg-info/
+build/
+dist/
+.venv/
+.pytest_cache/
+storage/
+.env
+.env.*
+*.key
+*.pem
+*.token
+tests/private_patterns.txt

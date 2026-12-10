@@ -1,0 +1,58 @@
+# Roadmap
+
+vibe-experiment ships the idea first and improves in the open. This page says what comes next and the
+rule that decides what does *not* come in.
+
+## The rule: keep the core small
+
+Being light is the product. The core stays standard-library only and small enough to read in an
+afternoon: ladders, runner, scorers, stats, checks, verbs, agent rules. Anything heavy (model
+serving, LLM judges, image processing, adapters for official evaluation code) is an optional extra
+or a plugin, never a core dependency. A feature that makes vibe-experiment feel like an eval harness is
+the wrong feature.
+
+## Next (v0.2): the first 30 minutes
+
+The goal: a new user points vibe-experiment at a real model and a real benchmark and gets a verdict in
+one sitting, with their agent doing most of the work.
+
+- **Hugging Face import** (shipped in 0.1: `vexp new-bench <name> --from hf:<org>/<dataset>`): next,
+  pinning an older revision, a `vexp preview` that renders a few prompts for a person to check, and
+  shareable recipes so a benchmark is set up once for everyone.
+- **Probe sets**: your own prompts as a first-class bench, with or without gold answers (rule checks,
+  an LLM judge, or labels you add by hand). `capture` copies interesting cases from any run into a
+  personal probe set, so the failures you find become the tests you keep.
+- **LLM-judge scorers** with a verdict cache, the judge recorded as part of the run identity.
+- **`--json` and a quiet mode on every verb**, stable exit codes, so agents read results, never parse
+  text, and spend as few tokens as possible doing it.
+- **Agent skills** (shipped in 0.1: `vexp skill --install`): next, slash commands for the common
+  questions and a skill check in `vexp doctor` that warns when an installed copy is older.
+- **A real-model demo**: a five-minute walkthrough on a public benchmark through an
+  OpenAI-compatible API.
+- **A measured comparison**: the same research questions answered by the same agent with and without
+  vexp, reporting tokens, wall time, tool calls and whether the conclusion was right.
+
+## Then (v0.3): analysis and records
+
+- **Failure tagging**: agents tag wrong cases with failure types; `table` reports counts per type
+  with CIs, so "where does it fail" becomes a table instead of anecdotes.
+- **Experiment cards** (shipped in 0.1: `vexp card`): next, a `DECISIONS.md` for what the researcher
+  decided and when, linked from the cards.
+- **Rescoring** (shipped in 0.1: outputs are reused by input and re-scored): next, LLM-judge verdicts
+  cached the same way.
+- **Job records and `query`**: one record per batch of runs, and a filter over samples that replaces
+  ad-hoc scripts.
+- **Model-server lifecycle** (extra): start and stop vLLM / SGLang within a site's GPU budget, and
+  plans that chain serve, run, stop, check.
+- **Clustered statistics**: a cluster bootstrap for paired comparisons when samples share an image or
+  passage.
+
+## Later
+
+- **Shared bench recipes**: community bench cards (pinned source, official prompt and parser with
+  citations, known deviations), sharing configs, never data.
+- **Agreement reports**: how well each rung tracks the full benchmark, measured on a few models.
+- **Multi-turn and tool-use protocols** for agentic and "thinking with images" models.
+- **An MCP server** exposing the verbs to any agent.
+
+Have a use case this does not cover? Open an issue: the roadmap follows what researchers need.

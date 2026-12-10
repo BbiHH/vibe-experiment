@@ -1,0 +1,9 @@
+# storage never goes into git (datasets, weights, runs, logs)
+storage/
+__pycache__/
+*.pyc
+.env
+.env.*
+*.key
+*.pem
+*.token

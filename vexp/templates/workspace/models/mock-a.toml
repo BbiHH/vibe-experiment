@@ -1,0 +1,3 @@
+# Deterministic fake model for the example (no GPU, no network).
+kind = "mock"
+accuracy = 0.60

@@ -1,0 +1,32 @@
+# AGENTS.md — developing vibe-experiment itself
+
+This file is for agents changing the framework. Agents working in a user's workspace follow that
+workspace's AGENTS.md (template: `vexp/templates/workspace/AGENTS.md`).
+
+## Rules
+1. Core is standard-library only (Python >= 3.11). Tests: `python -m pytest -q` must pass before and
+   after every change.
+2. One verb per routine operation. A new verb gets a `## \`verb\`` section in `docs/COMMANDS.md` in the
+   same commit and an entry in `cli.VERBS` (`tests/test_commands_doc.py` enforces both).
+3. Every comparison or check prints a verdict (PASS / WARN / FAIL, or a stated statistical verdict);
+   never ask people to compare raw id lists.
+4. No host names, user names or absolute user paths anywhere in the framework, templates or docs
+   (`tests/test_privacy.py`). Examples use placeholders such as `/abs/path` and `my-gpu-box`.
+5. Do not change a metric, the ladder algorithm or the run-identity hash silently: bump the algorithm
+   name (e.g. `ladder_v3`), add a test, and note it in the changelog section of README.
+6. Anything ported from external code (parsers, prompts, protocols) cites repo, file and commit in
+   the docstring.
+7. Changing the core agent-rules block in the template bumps `CORE_RULES_VERSION` in `scaffold.py`
+   and the marker in the template together.
+
+## Map
+- `vexp/config.py` sites, workspace, storage, write roots
+- `vexp/splits.py` ladder algorithm; `vexp/manifests.py` freeze / verify
+- `vexp/benches.py` bench specs, protocols, prompt rendering
+- `vexp/models.py` model specs and built-in kinds; `vexp/scorers.py` built-in scorers
+- `vexp/registry.py` plugin decorators and loader
+- `vexp/runner.py` run, resume, metrics; `vexp/stats.py` CIs and McNemar
+- `vexp/analysis.py` runs, table, cases, compare; `vexp/checks.py` run and workspace checks
+- `vexp/records.py` experiment cards and index; `vexp/hub.py` Hugging Face import (stdlib HTTP)
+- `vexp/remote.py` `--on <site>` ssh gateway; `vexp/scaffold.py` init, stubs, agent skill; `vexp/cli.py` verbs
+- `vexp/templates/workspace/` what `vexp init` writes
