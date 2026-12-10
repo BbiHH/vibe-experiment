@@ -167,6 +167,9 @@ vexp fetch <site> <run-id>                   # then compare / cases locally
 With `[queue] serving` set, the daemon also starts and stops model services (one per `[serve]` table,
 GPUs split across them); do not start or stop servers by hand next to it.
 
+Failed tries are retried automatically behind the other jobs. If `queue ls` shows `queue PAUSED: <reason>`,
+the circuit breaker stopped a repeated error: report the reason, fix the cause, then `vexp --on <site> queue resume`.
+
 Skipping, cancelling and re-prioritising are the user's calls when they change what gets measured:
 do them when asked, with their reason in `--note`. `vexp run` is for small local runs.
 

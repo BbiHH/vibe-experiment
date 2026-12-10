@@ -119,7 +119,7 @@ def sws(ws_dir):
     cfg = ws_dir / "vexp.toml"
     cfg.write_text(cfg.read_text().replace('mode = "record"', 'mode = "off"')
                    .replace('role = "dev"', 'role = "dev"\ngpu_limit = 4', 1)
-                   + '\n[queue]\nserving = "fake"\nmax_jobs = 4\nper_gpu_concurrency = 2\n')
+                   + '\n[queue]\nserving = "fake"\nmax_jobs = 4\nper_gpu_concurrency = 2\nretry_delay_s = 0\n')
     (ws_dir / "plugins").mkdir(exist_ok=True)
     (ws_dir / "plugins/fake_serving.py").write_text(FAKE_BACKEND)
     (ws_dir / "plugins/probe.py").write_text(PROBE_MODEL)

@@ -1,5 +1,6 @@
 """Job queue: state transitions, priority order, skip / cancel of one job, confirmation gate on add,
 resume after cancel, stop / pause, pre-job hook, wait and RUNLOG draft."""
+import json
 import threading
 import time
 
@@ -228,7 +229,7 @@ def test_pre_job_hook_and_gpu_limit(qws, capsys):
         "    if job['model'] == 'mock-b':\n"
         "        raise RuntimeError('endpoint for mock-b is down')\n")
     cfg = qws / "vexp.toml"
-    cfg.write_text(cfg.read_text() + '\n[queue]\nmax_jobs = 2\npre_job = "ensure_model_test"\n')
+    cfg.write_text(cfg.read_text() + '\n[queue]\nmax_jobs = 2\npre_job = "ensure_model_test"\nretry_delay_s = 0\n')
     cli.main(["queue", "add", "-b", "toy", "-m", "mock-a,mock-b", "-s", "smoke"])
     _daemon().run(exit_when_empty=True)
     js = _jobs()
@@ -298,3 +299,148 @@ def test_job_refs(qws):
     assert jobqueue.job_of(jobqueue.Store(_ws()).read(), "1")["id"] == "j1"
     with pytest.raises(ConfigError):
         jobqueue.job_of(jobqueue.Store(_ws()).read(), "j7")
+
+
+# ------------------------------------------------------------------ retry and circuit breaker
+
+HOOK = """
+from pathlib import Path
+from vexp import register_pre_job
+from vexp.registry import PRE_JOB
+
+PRE_JOB.pop("flaky", None)
+
+
+@register_pre_job("flaky")
+def flaky(ws, job):
+    rule = (ws.storage / "rule.txt").read_text().strip()
+    seen = ws.storage / f"seen-{job['id']}"
+    n = int(seen.read_text()) + 1 if seen.exists() else 1
+    seen.write_text(str(n))
+    if rule == "first-try" and job["model"] == "mock-b" and n == 1:
+        raise RuntimeError("endpoint warming up")
+    if rule == "always-b" and job["model"] == "mock-b":
+        raise RuntimeError("endpoint for mock-b is down")
+    if rule == "always":
+        raise RuntimeError(f"no such file /abs/path/{job['id']}/config.json (try {n})")
+    if rule == "mixed":
+        raise RuntimeError("disk full" if job["model"] == "mock-a" else "endpoint down")
+"""
+
+
+def _hook_ws(qws, rule, **queue):
+    (qws / "plugins").mkdir(exist_ok=True)
+    (qws / "plugins/flaky.py").write_text(HOOK)
+    (qws / "storage/rule.txt").write_text(rule)
+    q = {"max_jobs": 1, "pre_job": "flaky", "retry_delay_s": 0, **queue}
+    cfg = qws / "vexp.toml"
+    cfg.write_text(cfg.read_text() + "\n[queue]\n" + "".join(f"{k} = {json.dumps(v)}\n" for k, v in q.items()))
+
+
+def test_failed_job_is_retried_behind_the_other_queued_jobs(qws):
+    _hook_ws(qws, "first-try", breaker_failures=0)
+    cli.main(["queue", "add", "-b", "toy", "-m", "mock-b", "-s", "smoke", "--priority", "5"])   # j1 fails once
+    cli.main(["queue", "add", "-b", "toy", "-m", "mock-a", "-s", "smoke,quick"])                 # j2, j3
+    _daemon().run(exit_when_empty=True)
+    assert _started_order() == ["j2", "j3", "j1"]          # the retry waited behind the fresh jobs
+    js = _jobs()
+    assert all(j["state"] == "done" for j in js.values())
+    assert js["j1"]["tries"] == 2 and "error" not in js["j1"]
+    fails = [e for e in jobqueue.Store(_ws()).events() if e["event"] == "failed"]
+    assert len(fails) == 1 and fails[0]["retry"] is True
+
+
+def test_max_attempts_then_failed(qws):
+    _hook_ws(qws, "always-b", max_attempts=2, breaker_failures=0)
+    cli.main(["queue", "add", "-b", "toy", "-m", "mock-a,mock-b", "-s", "smoke"])
+    _daemon().run(exit_when_empty=True)
+    js = _jobs()
+    assert js["j1"]["state"] == "done"
+    assert js["j2"]["state"] == "failed" and js["j2"]["tries"] == 2
+    assert "endpoint for mock-b is down" in js["j2"]["error"]
+    assert sum(e["event"] == "failed" for e in jobqueue.Store(_ws()).events()) == 2
+    cli.main(["queue", "requeue", "j2"])                   # a manual requeue gets fresh tries
+    assert _jobs()["j2"]["tries"] == 0
+
+
+def test_growing_retry_delay(qws):
+    _hook_ws(qws, "always-b", max_attempts=3, retry_delay_s=100, breaker_failures=0)
+    cli.main(["queue", "add", "-b", "toy", "-m", "mock-b", "-s", "smoke"])
+    d = _daemon()
+    d._claim()
+    try:
+        d.step()
+        j = _jobs()["j1"]
+        assert j["state"] == "queued" and j["retry"] and j["tries"] == 1
+        assert not jobqueue.eligible(j)                    # waits ~100 s before it may start again
+        assert jobqueue.eligible(j, time.time() + 101)
+        with d.store.edit() as st:                         # pretend the delay is over
+            st["jobs"]["j1"]["retry_after"] = jobqueue.now()
+        d.step()
+        j = _jobs()["j1"]
+        wait = jobqueue._t(j["retry_after"]) - time.time()
+        assert j["tries"] == 2 and 150 < wait <= 200       # doubled
+    finally:
+        d.children.clear()
+
+
+def test_crash_is_a_failure_not_done(qws):
+    (qws / "plugins").mkdir(exist_ok=True)
+    (qws / "plugins/crash.py").write_text(
+        "from vexp import register_model_kind\nfrom vexp.registry import MODEL_KINDS\n"
+        "MODEL_KINDS.pop('crash', None)\n"
+        "@register_model_kind('crash')\ndef make(spec):\n    raise RuntimeError('model failed to load')\n")
+    (qws / "models/crash.toml").write_text('kind = "crash"\nmodel = "c"\n')
+    cfg = qws / "vexp.toml"
+    cfg.write_text(cfg.read_text() + "\n[queue]\nmax_attempts = 2\nretry_delay_s = 0\nbreaker_failures = 0\n")
+    cli.main(["queue", "add", "-b", "toy", "-m", "crash", "-s", "smoke"])
+    _daemon().run(exit_when_empty=True)
+    j = _jobs()["j1"]
+    assert j["state"] == "failed" and j["tries"] == 2 and "model failed to load" in j["error"]
+
+
+def test_breaker_pauses_after_k_same_failures(qws, capsys):
+    _hook_ws(qws, "always", max_attempts=1, breaker_failures=3)
+    cli.main(["queue", "add", "-b", "toy", "-m", "mock-a,mock-b", "-s", "smoke,quick,standard"])   # 6 jobs
+    _daemon().run(exit_when_empty=True)
+    js = _jobs()
+    assert sum(j["state"] == "failed" for j in js.values()) == 3          # not all six burnt
+    assert sum(j["state"] == "queued" for j in js.values()) == 3
+    st = jobqueue.Store(_ws()).read()
+    assert st["paused"] and "3 consecutive failures with the same error" in st["paused_reason"]
+    assert "no such file <path> (try #)" in st["paused_reason"]           # paths and numbers blurred
+    capsys.readouterr()
+    cli.main(["queue", "ls"])
+    assert "queue PAUSED: 3 consecutive failures" in capsys.readouterr().out
+    ev = [e for e in jobqueue.Store(_ws()).events() if e["event"] == "paused"]
+    assert ev and ev[-1]["breaker"] is True
+    cli.main(["queue", "resume"])
+    st = jobqueue.Store(_ws()).read()
+    assert not st["paused"] and st["paused_reason"] is None and st["breaker"]["count"] == 0
+
+
+def test_breaker_ignores_mixed_failures(qws):
+    _hook_ws(qws, "mixed", max_attempts=1, breaker_failures=2)
+    cli.main(["queue", "add", "-b", "toy", "-m", "mock-a", "-s", "smoke"])
+    cli.main(["queue", "add", "-b", "toy", "-m", "mock-b", "-s", "smoke"])
+    cli.main(["queue", "add", "-b", "toy", "-m", "mock-a", "-s", "quick"])
+    cli.main(["queue", "add", "-b", "toy", "-m", "mock-b", "-s", "quick"])
+    _daemon().run(exit_when_empty=True)
+    assert all(j["state"] == "failed" for j in _jobs().values())          # alternating errors: no pause
+    assert not jobqueue.Store(_ws()).read()["paused"]
+
+
+def test_success_resets_the_breaker(qws):
+    _hook_ws(qws, "always-b", max_attempts=1, breaker_failures=2)
+    cli.main(["queue", "add", "-b", "toy", "-m", "mock-b", "-s", "smoke"])
+    cli.main(["queue", "add", "-b", "toy", "-m", "mock-a", "-s", "smoke"])
+    cli.main(["queue", "add", "-b", "toy", "-m", "mock-b", "-s", "quick"])
+    _daemon().run(exit_when_empty=True)
+    assert not jobqueue.Store(_ws()).read()["paused"]                     # fail, done, fail: never 2 in a row
+
+
+def test_signature():
+    a = jobqueue.signature("before start: OSError: /abs/path/x/7/cfg.json missing (try 2)\ntrace...")
+    b = jobqueue.signature("before start: OSError: /abs/path/y/9/cfg.json missing (try 3)")
+    assert a == b and "\n" not in a
+    assert jobqueue.signature("disk full") != jobqueue.signature("endpoint down")

@@ -43,6 +43,8 @@ mode = "record"               # record: the agent records your words | tty: only
 # pre_job = ["ensure_model"]  # @register_pre_job hooks run before each job (e.g. check the model endpoint)
 # serving = "my_vllm"         # @register_serving backend: services for models with a [serve] table
 # per_gpu_concurrency = 16    # requests in flight per serving GPU, shared by that service's jobs
+# max_attempts = 3            # tries per failed job (retried behind the other jobs, growing delay)
+# breaker_failures = 3        # pause the queue after this many same-error failures in a row
 
 [checks]                      # thresholds for `vexp check` (WARN above these)
 max_unparsed_rate = 0.05

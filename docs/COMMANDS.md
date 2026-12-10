@@ -180,8 +180,9 @@ storage). Use the queue for batch runs on a compute site; `vexp run` stays for s
 
 A **job** is one (bench, protocol, model, split): the unit `vexp run` resolves to one run id.
 States: `queued` → `running` → `done` | `failed` | `cancelled`; `queued` → `skipped` | `cancelled`.
-`done` means `vexp run` finished (exit 0, or 1 when a check FAILed: see the `checks` column);
-`failed` means it could not run (configuration error, crash, failing pre-job hook). Infrastructure
+`done` means `vexp run` finished (exit 0, or 1 when a check FAILed and the run was written: see the
+`checks` column); `failed` means it could not run (configuration error, crash, failing pre-job hook,
+service that did not start) on any of its tries (see "Retries"). Infrastructure
 errors on single samples are retried by the runner (`[defaults] retries`), never scored, and shown in
 the `errors` column; `requeue` retries what is left.
 
@@ -236,6 +237,21 @@ running jobs' `--gpus` stay within it (a job that does not fit waits; a smaller 
 job runs as `python -m vexp run -b B -p P -m M -s S` in the workspace, in its own process group: the
 same code path as `vexp run` (confirmation, reuse of earlier outputs, retries, run lock, checks). The
 daemon signals only processes it started.
+
+**Retries.** A failed try (any exit other than 0 or a check FAIL, a pre-job hook error, a service
+that did not start) puts the job back in the queue *behind every fresh queued job* (whatever their
+priority), so the others take its slot first, after a growing delay: `retry_delay_s` (default 60)
+after the first failure, then twice that, four times, ... A job tries `[queue] max_attempts` times
+(default 3) in all; after the last it stays `failed` with its last error. Each try resumes the run
+(finished samples are kept). `queue ls` shows a waiting retry as `retry N in <time>: <error>`;
+`requeue` gives a job `max_attempts` fresh tries. A job waiting for a retry does not start a service.
+
+**Circuit breaker.** When `[queue] breaker_failures` (default 3; 0 turns it off) failures in a row
+have the same error signature (the error's first line with numbers and paths blurred), the daemon
+pauses the queue and records a `paused` event with the reason, so one configuration bug does not burn
+every job. Running jobs continue; `queue ls` shows `queue PAUSED: <reason>`. Fix the cause, then
+`vexp queue resume` (which also resets the count). A job that finishes resets the count; different
+errors in a row never trip it.
 
 **Pre-job hook.** `[queue] pre_job = ["name", ...]` calls functions a workspace plugin registers with
 `@register_pre_job("name")`, `fn(ws, job) -> None`, before each job starts; raising fails that job
@@ -314,4 +330,7 @@ pre_job = []               # @register_pre_job hooks called before each job
 # serving = "my_vllm"      # @register_serving backend: the daemon starts / stops [serve] models' services
 # per_gpu_concurrency = 16 # model requests in flight per serving GPU, shared by the group's jobs
 # serve_timeout_s = 1800   # a service not ready by then fails its queued jobs
+max_attempts = 3           # tries per job before it stays failed
+retry_delay_s = 60         # delay before the 2nd try; doubles for each later one
+breaker_failures = 3       # pause the queue after this many same-error failures in a row (0: off)
 ```
