@@ -25,6 +25,7 @@ seed = 0
 holdout = 128
 concurrency = 8
 budgets = { smoke = 4, quick = 32, standard = 64, validation = 128 }
+# budgets = [4, 64, 256, 512]  # size-named rungs n4 ... n512, aliases smoke / quick / standard / validation
 
 [confirm]                     # who approves settings that change results (`vexp confirm`; runs above smoke need it)
 mode = "record"               # record: the agent records your words | tty: only you, typing at a terminal | off
@@ -41,6 +42,10 @@ mode = "record"               # record: the agent records your words | tty: only
 # [queue]                     # optional job queue (`vexp queue`): batch runs on a site, run by a daemon
 # max_jobs = 1                # jobs at once; with gpu_limit set, `--gpus` of running jobs stays within it
 # pre_job = ["ensure_model"]  # @register_pre_job hooks run before each job (e.g. check the model endpoint)
+# serving = "my_vllm"         # @register_serving backend: services for models with a [serve] table
+# per_gpu_concurrency = 16    # requests in flight per serving GPU, shared by that service's jobs
+# max_attempts = 3            # tries per failed job (retried behind the other jobs, growing delay)
+# breaker_failures = 3        # pause the queue after this many same-error failures in a row
 
 [checks]                      # thresholds for `vexp check` (WARN above these)
 max_unparsed_rate = 0.05

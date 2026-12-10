@@ -116,7 +116,8 @@ def _balanced_order(groups, by_stratum, total, balance_key, stratum_key) -> list
 
 
 def _budget_names(budgets: dict) -> list[str]:
-    names = [b for b in BUDGET_ORDER if b in budgets] + sorted(b for b in budgets if b not in BUDGET_ORDER)
+    names = [b for b in BUDGET_ORDER if b in budgets] + sorted(
+        (b for b in budgets if b not in BUDGET_ORDER), key=lambda b: (budgets[b], b))  # n4, n64, ... by size
     sizes = [budgets[b] for b in names]
     if sizes != sorted(sizes):
         raise ValueError(f"budgets must grow in order {names}: {sizes}")
@@ -124,9 +125,16 @@ def _budget_names(budgets: dict) -> list[str]:
 
 
 def make_ladder(samples: list[dict], budgets: dict, holdout: int, seed: int, stratum_key: str | None = None,
-                group_key: str | None = None, balance_key: str | None = None) -> tuple[dict[str, list[dict]], dict]:
-    """Return ({split: manifest rows}, report). Pass only scorable samples."""
+                group_key: str | None = None, balance_key: str | None = None,
+                reserve_holdout: bool = False) -> tuple[dict[str, list[dict]], dict]:
+    """Return ({split: manifest rows}, report). Pass only scorable samples.
+
+    `reserve_holdout` (rung policy `rungs_v2`, size-named budgets): every rung is capped at the pool
+    minus the holdout, so a small pool still keeps its holdout; a capped rung is the whole rest."""
     order = ladder_order(samples, seed, stratum_key, group_key, balance_key)
+    requested = dict(budgets)
+    if reserve_holdout:
+        budgets = {b: min(n, max(0, len(order) - holdout)) for b, n in budgets.items()}
     rank = {s["sample_id"]: i for i, s in enumerate(order)}
 
     def row(s, r):
@@ -143,7 +151,7 @@ def make_ladder(samples: list[dict], budgets: dict, holdout: int, seed: int, str
     report: dict = {"algorithm": "ladder_v2" if balance_key else "ladder_v1", "seed": seed, "stratum_key": stratum_key,
                     "group_key": group_key, "balance_key": balance_key, "pool": len(order), "splits": {}}
     for split, rows in out.items():
-        req = budgets.get(split, holdout if split == "holdout" else None)
+        req = requested.get(split, holdout if split == "holdout" else None)
         strata = Counter(str(r["stratum"]) for r in rows)
         report["splits"][split] = {"requested": req, "actual": len(rows),
                                    "shortfall": (req - len(rows)) if req and len(rows) < req else 0,
@@ -155,7 +163,7 @@ def check_ladder(splits: dict[str, list[dict]]) -> list[str]:
     """Nesting / disjointness problems (empty list = fine)."""
     probs = []
     names = [b for b in BUDGET_ORDER if b in splits] + sorted(
-        b for b in splits if b not in BUDGET_ORDER and b not in ("holdout", "full"))
+        (b for b in splits if b not in BUDGET_ORDER and b not in ("holdout", "full")), key=lambda b: (len(splits[b]), b))
     for a, b in zip(names, names[1:]):
         ia = [r["sample_id"] for r in splits[a]]
         ib = [r["sample_id"] for r in splits[b]]

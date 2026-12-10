@@ -31,7 +31,8 @@ workspace's AGENTS.md (template: `vexp/templates/workspace/AGENTS.md`).
 
 ## Map
 - `vexp/config.py` sites, workspace, storage, write roots
-- `vexp/splits.py` ladder algorithm; `vexp/manifests.py` freeze / verify
+- `vexp/splits.py` ladder algorithm; `vexp/manifests.py` freeze / verify / versions and `--extend`;
+  `vexp/ladder.py` rung names, aliases, capped rungs, split resolution and rank-based gating
 - `vexp/benches.py` bench specs, protocols, prompt rendering
 - `vexp/models.py` model specs and built-in kinds; `vexp/scorers.py` built-in scorers
 - `vexp/registry.py` plugin decorators and loader
@@ -39,6 +40,6 @@ workspace's AGENTS.md (template: `vexp/templates/workspace/AGENTS.md`).
 - `vexp/analysis.py` runs, table, cases, compare; `vexp/checks.py` run and workspace checks
 - `vexp/records.py` experiment cards and index; `vexp/hub.py` Hugging Face import (stdlib HTTP)
 - `vexp/confirm.py` researcher confirmations (fingerprints, modes, DECISIONS.md); `vexp/judge.py` LLM judge
-- `vexp/jobqueue.py` job queue store, daemon and control (`vexp queue`)
+- `vexp/jobqueue.py` job queue store, daemon and control (`vexp queue`); `vexp/serving.py` serving groups, GPU split, in-flight slots
 - `vexp/remote.py` `--on <site>` ssh gateway; `vexp/scaffold.py` init, stubs, agent skill; `vexp/cli.py` verbs
 - `vexp/templates/workspace/` what `vexp init` writes

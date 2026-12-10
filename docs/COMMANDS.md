@@ -6,7 +6,25 @@ are accepted wherever a bench, model, split or protocol is named. Exit codes: 0 
 FAILed, 2 configuration error, 3 still running (`wait`).
 
 Run references (`show`, `cases`, `compare`, `check`, `log`) accept a full run id or any unique
-suffix / substring of one, e.g. `mock-a-standard`.
+suffix / substring of one, e.g. `mock-a-standard`; a rung's alias works in place of its name
+(`mock-a-quick` finds `...-mock-a-n64-...`).
+
+**Split names.** `[defaults] budgets` (or a bench's own `budgets`) sets the ladder rungs, in one of
+two forms:
+- `budgets = [4, 64, 256, 512]`: size-named rungs `n4`, `n64`, `n256`, `n512`, aliased by rank to
+  `smoke`, `quick`, `standard`, `validation` (a fifth rung or more has no alias). Each rung is capped
+  at the pool minus the holdout (`rungs_v2`): a rung asking for more is the whole non-holdout pool,
+  shown as `all (N)` in `freeze`, `table`, `log` and run records, and every capped rung resolves to
+  the first one (same samples, same run).
+- `budgets = { smoke = 4, quick = 32, standard = 64, validation = 128 }`: named rungs, as before
+  (the default; existing workspaces keep their names and run ids).
+
+Everywhere a split is taken (`run`, `queue add`, `--split` filters of `runs` / `table`, run refs,
+`budgets`) a rung's name and alias are the same split and resolve to one run id. Rules go by rank:
+the rank-1 rung (`smoke`) needs no confirmation; `validation` (rank 4), larger rungs, `holdout` and
+`full` are results-grade for `[phases]`. Changing the budgets changes results, so the bench needs a
+new `vexp confirm`. run.json records `split` (the rung's name), `split_alias`, `split_n`,
+`split_capped`, `split_label` and `manifest_version`.
 
 ## `init`
 `vexp init <dir> [--project NAME] [--storage PATH] [--example]` — create a workspace from the
@@ -37,9 +55,21 @@ all the whole pool).
 earlier, e.g. by another tool: one `<split>.jsonl` per split with `sample_id`): check the nesting and
 write `SHA256SUMS` and `report.json` into that directory; nothing is drawn and the samples stay the
 same. Such a bench is never re-drawn: `freeze` without `--adopt` refuses.
+`vexp freeze <bench> --extend` — after changing the budgets (e.g. `[4, 32, 64, 128]` named rungs to
+`[4, 64, 256, 512]`), write the next manifest version, `manifests/<bench>/v2/` (then `v3`, ...), and
+point `manifests/<bench>/CURRENT` at it. The old version's largest rung stays the prefix of the new
+order, so every old rung is the prefix of every new rung at least as large (new `quick` n64 = old
+`standard` 64; new n256 = old `validation` 128 + 128 new); new samples are drawn (`extend_v1`) only
+from samples and groups that neither the old rungs nor the holdout touch, with the bench's
+`stratum_key` / `group_key` / `balance_key` (from the spec, else the old version's `report.json` or
+`manifest_meta.json`) and seed; the holdout and `full` are copied unchanged. The report records the
+parent version and its checksums. Refuses when the new largest rung is smaller than the old one (it
+never drops or reorders samples). Old version directories, adopted ones included, are never modified,
+and `freeze --force` refuses once a bench has versions. Runs record their `manifest_version`, so an
+old run's `manifest_unchanged` check keeps reading its own version.
 
 ## `budgets`
-`vexp budgets` — per split: size, 95% CI half-width of an accuracy, and the smallest paired
+`vexp budgets` — per rung (name and alias): size, 95% CI half-width of an accuracy, and the smallest paired
 difference that can reach p < 0.05. Tells you which rung can answer your question.
 
 ## `run`
@@ -180,8 +210,9 @@ storage). Use the queue for batch runs on a compute site; `vexp run` stays for s
 
 A **job** is one (bench, protocol, model, split): the unit `vexp run` resolves to one run id.
 States: `queued` → `running` → `done` | `failed` | `cancelled`; `queued` → `skipped` | `cancelled`.
-`done` means `vexp run` finished (exit 0, or 1 when a check FAILed: see the `checks` column);
-`failed` means it could not run (configuration error, crash, failing pre-job hook). Infrastructure
+`done` means `vexp run` finished (exit 0, or 1 when a check FAILed and the run was written: see the
+`checks` column); `failed` means it could not run (configuration error, crash, failing pre-job hook,
+service that did not start) on any of its tries (see "Retries"). Infrastructure
 errors on single samples are retried by the runner (`[defaults] retries`), never scored, and shown in
 the `errors` column; `requeue` retries what is left.
 
@@ -237,10 +268,84 @@ job runs as `python -m vexp run -b B -p P -m M -s S` in the workspace, in its ow
 same code path as `vexp run` (confirmation, reuse of earlier outputs, retries, run lock, checks). The
 daemon signals only processes it started.
 
+**Retries.** A failed try (any exit other than 0 or a check FAIL, a pre-job hook error, a service
+that did not start) puts the job back in the queue *behind every fresh queued job* (whatever their
+priority), so the others take its slot first, after a growing delay: `retry_delay_s` (default 60)
+after the first failure, then twice that, four times, ... A job tries `[queue] max_attempts` times
+(default 3) in all; after the last it stays `failed` with its last error. Each try resumes the run
+(finished samples are kept). `queue ls` shows a waiting retry as `retry N in <time>: <error>`;
+`requeue` gives a job `max_attempts` fresh tries. A job waiting for a retry does not start a service.
+
+**Circuit breaker.** When `[queue] breaker_failures` (default 3; 0 turns it off) failures in a row
+have the same error signature (the error's first line with numbers and paths blurred), the daemon
+pauses the queue and records a `paused` event with the reason, so one configuration bug does not burn
+every job. Running jobs continue; `queue ls` shows `queue PAUSED: <reason>`. Fix the cause, then
+`vexp queue resume` (which also resets the count). A job that finishes resets the count; different
+errors in a row never trip it.
+
 **Pre-job hook.** `[queue] pre_job = ["name", ...]` calls functions a workspace plugin registers with
 `@register_pre_job("name")`, `fn(ws, job) -> None`, before each job starts; raising fails that job
-with the message. vexp does not serve models yet: jobs assume the endpoint is up, and this hook is
-where a workspace checks or starts it (e.g. waits for its own server's health URL).
+with the message. Without a serving backend (below) jobs assume the model endpoint is up, and this
+hook is where a workspace checks it.
+
+**Serving groups.** With `[queue] serving = "<backend>"`, the daemon starts and stops model services
+itself. A model is served by the queue when its spec has a `[serve]` table holding every server-side
+setting: `weights` (required: the served checkpoint) and every server parameter (dtype,
+max_model_len, image processor settings such as `max_pixels`, chat template, ...). Generation settings
+(temperature, max_tokens, system prompt, prompt format) stay outside `[serve]`: they are per request.
+Jobs share a service exactly when their `[serve]` tables are equal (the group key is a hash of
+`[serve]`, not the model's name): the same name with another `max_pixels` gets its own service; two
+specs differing only in temperature share one. `[serve]` is part of the model identity (server
+settings change outputs), so adding it changes that model's run ids and needs a new `vexp confirm`;
+specs without it keep theirs. With `like = "<model>"`, a `[serve]` table overrides single keys of the
+parent's. Models without `[serve]` run as before.
+
+The daemon, each pass:
+- starts a group's service when the group has queued work and GPUs, on GPUs the backend reports idle
+  (never on busy ones), within the site's `gpu_limit` minus the `--gpus` of running jobs;
+- splits the GPUs equally between the groups with queued or running jobs (one model: all of them;
+  two: 2 + 2 of 4; the remainder, and the GPUs when there are more groups than GPUs, go to groups in
+  priority order);
+- starts a group's jobs only once its service is ready, and passes each job its service's endpoint
+  (the backend's `base_url`; `kind = "openai"` models use it instead of their `base_url`);
+- stops a service once no queued or running job needs it, which frees its GPUs; all services stop
+  when the daemon exits;
+- never interrupts a running job to re-split GPUs. When a group has no GPU, the service holding the
+  most above its share *drains*: it starts no new job, and once its running jobs finish it stops and
+  restarts smaller. A service also drains to restart bigger when free GPUs would at least double it.
+  One service drains at a time;
+- fails the queued jobs of a group whose service raises on `up`, or is not ready after
+  `[queue] serve_timeout_s` (default 1800); `requeue` retries them.
+While paused, services with queued work stay up; no new service starts.
+
+**Backend.** The workspace implements serving (vexp ships no server code) with a plugin:
+
+```python
+from vexp import register_serving
+
+@register_serving("my_vllm")
+def make(ws):
+    return MyBackend(ws)   # an object with:
+# up(group, gpus)   start the service for group on these GPU ids; return quickly
+# ready(group)      None while starting; when ready a dict, e.g. {"base_url": "http://host:port/v1"}
+# down(group)       stop it and free its GPUs
+# idle_gpus()       optional: GPU ids nobody uses; default `nvidia-smi` (GPUs with no process);
+#                   when neither works, no service is started
+```
+
+`group` is `{"key", "model", "serve", "spec", "gpus"}` (`spec` is the model spec; `gpus` the GPU ids it
+holds). How many replicas a service runs on its GPUs is the backend's choice.
+
+**In-flight budget.** With `[queue] per_gpu_concurrency = N`, a service on G GPUs allows N x G model
+requests in flight, shared by all running jobs of its group (16 per GPU on 4 GPUs: 64). Each job's
+process takes a slot (a `flock`ed file under `<storage>/queue/inflight/`) around every model call, so
+one job alone can use the whole budget and four jobs share it. A served job gets `-j` = the budget as
+its thread count unless the job was added with `-j`, which then caps that job alone (within the shared
+budget). Judge calls are not counted. Without `per_gpu_concurrency`, jobs use `-j` or
+`[defaults] concurrency` as before. Concurrency changes no run id.
+
+`vexp queue ls` lists the services (key, model, GPUs, state: starting / ready / draining, running jobs,
+in-flight budget); `queue show` names a job's service.
 
 **Store.** `<storage>/queue/` on the site: `state.json` (jobs, flags, the daemon's pid / host /
 heartbeat; every change holds an exclusive `flock` on `.lock`), `events.jsonl` (append-only: added,
@@ -248,8 +353,14 @@ started, done, failed, skipped, cancel_requested, cancelled, requeued, priority,
 stop, daemon start / exit), `logs/<job>.log`, `daemon.log`.
 
 ```toml
-[queue]               # optional; these are the defaults
-max_jobs = 1          # jobs run at once
-poll_s = 2            # seconds between daemon passes (also the cancel latency)
-pre_job = []          # @register_pre_job hooks called before each job
+[queue]                    # optional; these are the defaults
+max_jobs = 1               # jobs run at once
+poll_s = 2                 # seconds between daemon passes (also the cancel latency)
+pre_job = []               # @register_pre_job hooks called before each job
+# serving = "my_vllm"      # @register_serving backend: the daemon starts / stops [serve] models' services
+# per_gpu_concurrency = 16 # model requests in flight per serving GPU, shared by the group's jobs
+# serve_timeout_s = 1800   # a service not ready by then fails its queued jobs
+max_attempts = 3           # tries per job before it stays failed
+retry_delay_s = 60         # delay before the 2nd try; doubles for each later one
+breaker_failures = 3       # pause the queue after this many same-error failures in a row (0: off)
 ```

@@ -33,7 +33,9 @@ from .registry import MODEL_KINDS, register_model_kind
 from .scorers import _gold_letter
 
 # settings that change outputs; transport settings (timeouts, concurrency) are left out on purpose
-IDENTITY_KEYS = ("kind", "model", "accuracy", "temperature", "top_p", "max_tokens", "seed", "system")
+# `serve` (server-side settings of a model the queue serves, see serving.py) counts only when present,
+# so specs without it keep their identity
+IDENTITY_KEYS = ("kind", "model", "accuracy", "temperature", "top_p", "max_tokens", "seed", "system", "serve")
 
 
 def model_names(ws: Workspace) -> list[str]:
@@ -54,7 +56,10 @@ def load_spec(ws: Workspace, name: str) -> dict:
         if not bp.exists():
             raise ConfigError(f"models/{seen[-1]}.toml: like = {base!r}, but models/{base}.toml does not exist")
         seen.append(base)
-        spec = {**tomllib.loads(bp.read_text()), **spec}
+        parent = tomllib.loads(bp.read_text())
+        if isinstance(parent.get("serve"), dict) and isinstance(spec.get("serve"), dict):
+            spec["serve"] = {**parent["serve"], **spec["serve"]}  # override single server settings
+        spec = {**parent, **spec}
         spec.pop("name", None)
     spec["name"] = name
     if spec.get("kind") not in MODEL_KINDS:
@@ -93,7 +98,8 @@ def _mock(spec: dict):
 
 @register_model_kind("openai")
 def _openai(spec: dict):
-    base = spec.get("base_url", "http://localhost:8000/v1").rstrip("/")
+    served = json.loads(os.environ.get("VEXP_SERVE_ENDPOINTS") or "{}")  # set by the queue daemon for its service
+    base = (served.get(spec.get("name")) or spec.get("base_url", "http://localhost:8000/v1")).rstrip("/")
     key = os.environ.get(spec["api_key_env"], "") if spec.get("api_key_env") else "EMPTY"
     timeout = float(spec.get("timeout_s", 600))
 

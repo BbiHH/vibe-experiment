@@ -24,8 +24,14 @@ def resolve(ws: Workspace, ref: str) -> Path:
     d = ws.runs_dir / ref
     if (d / "run.json").exists():
         return d
-    hits = [r["run_id"] for r in all_runs(ws) if r["run_id"].endswith(ref)] or \
-           [r["run_id"] for r in all_runs(ws) if ref in r["run_id"]]
+    def names(r):  # the id as stored, and with the split's alias (`...-quick-...` for `...-n64-...`)
+        out = [r["run_id"]]
+        if r.get("split_alias") and r["split_alias"] != r["split"]:
+            out.append(r["run_id"].replace(f"-{r['split']}-", f"-{r['split_alias']}-", 1))
+        return out
+    runs = all_runs(ws)
+    hits = [r["run_id"] for r in runs if any(n.endswith(ref) for n in names(r))] or \
+           [r["run_id"] for r in runs if any(ref in n for n in names(r))]
     if len(hits) == 1:
         return ws.runs_dir / hits[0]
     if not hits:
@@ -51,7 +57,7 @@ def table(runs: list[dict], by_stratum: bool = False) -> str:
     lines = [head, "|" + "---|" * 8]
     for r in sorted(runs, key=lambda r: (r["bench"], r["split"], r["protocol"], r["model"])):
         m = r["metrics"]
-        lines.append(f"| {r['bench']} | {r['split']} | {r['protocol']} | {r['model']} | {fmt_acc(m)} | "
+        lines.append(f"| {r['bench']} | {r.get('split_label') or r['split']} | {r['protocol']} | {r['model']} | {fmt_acc(m)} | "
                      f"{m['n_scored']}/{m['n_total']} | {m['n_error']} | {m['n_unparsed']} |")
         if by_stratum:
             for s, v in m["by_stratum"].items():

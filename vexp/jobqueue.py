@@ -44,10 +44,10 @@ import sys
 import time
 from pathlib import Path
 
-from . import __version__, checks, confirm, manifests, runner
+from . import __version__, checks, confirm, manifests, models, runner, serving
 from .config import ConfigError, Workspace
 from .io import append_jsonl, read_json, read_jsonl, write_json
-from .registry import PRE_JOB
+from .registry import PRE_JOB, SERVING
 
 STATES = ("queued", "running", "done", "failed", "skipped", "cancelled")
 TERMINAL = ("done", "failed", "skipped", "cancelled")
@@ -108,6 +108,9 @@ class Store:
         st.setdefault("daemon", None)
         st.setdefault("logged_upto", 0)
         st.setdefault("jobs", {})
+        st.setdefault("services", {})
+        st.setdefault("paused_reason", None)
+        st.setdefault("breaker", {"signature": None, "count": 0})
         return st
 
     def event(self, event: str, job: str | None = None, **kw) -> None:
@@ -140,8 +143,31 @@ def _key(j: dict) -> tuple:
 def queue_settings(ws: Workspace) -> dict:
     q = ws.data.get("queue", {})
     hooks = q.get("pre_job", [])
+    pgc = q.get("per_gpu_concurrency")
     return {"max_jobs": max(1, int(q.get("max_jobs", 1))), "poll_s": float(q.get("poll_s", 2.0)),
-            "pre_job": [hooks] if isinstance(hooks, str) else list(hooks)}
+            "pre_job": [hooks] if isinstance(hooks, str) else list(hooks), "serving": q.get("serving"),
+            "per_gpu_concurrency": int(pgc) if pgc else None,
+            "serve_timeout_s": float(q.get("serve_timeout_s", 1800)),
+            "max_attempts": max(1, int(q.get("max_attempts", 3))),
+            "retry_delay_s": float(q.get("retry_delay_s", 60)),
+            "breaker_failures": int(q.get("breaker_failures", 3))}
+
+
+def signature(error: str) -> str:
+    """What makes two failures 'the same': the error's first line, numbers and paths blurred."""
+    first = (error or "").strip().splitlines()[0] if (error or "").strip() else ""
+    first = re.sub(r"(/[^\s:'\"]+)+", "<path>", first)
+    return re.sub(r"\d+", "#", first)[:200]
+
+
+def eligible(j: dict, t: float | None = None) -> bool:
+    """A queued job whose retry delay (if any) is over."""
+    return j["state"] == "queued" and (_t(j.get("retry_after")) or 0) <= (time.time() if t is None else t)
+
+
+def _order(j: dict) -> tuple:
+    """Queue order: fresh jobs by priority then FIFO; retried jobs after every fresh one."""
+    return bool(j.get("retry")), -j["priority"], j["seq"]
 
 
 # ------------------------------------------------------------------ add / control
@@ -154,9 +180,10 @@ def add(ws: Workspace, combos: list[tuple[str, str, str, str]], priority: int = 
         raise ConfigError(f"--gpus {gpus}: site {ws.site.name} allows at most {limit} GPU(s) (gpu_limit)")
     resolved = []
     for b, p, m, s in combos:  # check every combination before adding any, like `vexp run`
-        rid, _, _, p = runner.run_id_for(ws, b, m, s, p)
+        rid, _, mspec, p = runner.run_id_for(ws, b, m, s, p)
+        serving.group_of(mspec)  # a [serve] table must be complete before its jobs are queued
         confirm.require(ws, b, p, m, s)
-        confirm.require_phase(ws, s)
+        confirm.require_phase(ws, s, b)
         resolved.append((b, p, m, s, rid, len(manifests.load(ws, b, s))))
     out = []
     store = Store(ws)
@@ -220,9 +247,9 @@ def requeue(ws: Workspace, ref: str) -> str:
                  and o["state"] in ("queued", "running")]
         if clash:
             raise ConfigError(f"the same run is already {clash[0]} in the queue")
-        for k in ("finished", "cancel_requested", "error", "pid", "host", "result"):
+        for k in ("finished", "cancel_requested", "error", "pid", "host", "result", "retry", "retry_after"):
             j.pop(k, None)
-        j["state"] = "queued"
+        j.update(state="queued", tries=0)  # a manual requeue gets max_attempts fresh tries
         store.event("requeued", j["id"])
     return f"{j['id']} queued again; it resumes {j['run_id']} (finished samples are kept)"
 
@@ -241,7 +268,11 @@ def set_flag(ws: Workspace, flag: str, value) -> None:
     store = Store(ws)
     with store.edit() as st:
         st[flag] = value
-        store.event({"paused": "paused" if value else "resumed", "stop": f"stop_{value}"}[flag])
+        if flag == "paused":  # pause / resume by hand: the breaker's reason and count start over
+            st["paused_reason"] = None
+            st["breaker"] = {"signature": None, "count": 0}
+        store.event({"paused": "paused" if value else "resumed", "stop": f"stop_{value}"}[flag],
+                    **({"reason": "by hand"} if flag == "paused" and value else {}))
 
 
 # ------------------------------------------------------------------ inspection
@@ -306,15 +337,25 @@ def ls(ws: Workspace, show_all: bool = False) -> str:
     st = Store(ws).read()
     jobs = _ordered(st)
     counts = {s: sum(j["state"] == s for j in jobs) for s in STATES}
-    lines = [f"daemon: {daemon_status(st)['text']}" + ("" if not st.get("paused") else "  [queue PAUSED]"),
+    paused = "" if not st.get("paused") else (f"  [queue PAUSED: {st['paused_reason']}; `vexp queue resume` after fixing it]"
+                                              if st.get("paused_reason") else "  [queue PAUSED]")
+    lines = [f"daemon: {daemon_status(st)['text']}" + paused,
              "jobs: " + ", ".join(f"{counts[s]} {s}" for s in STATES if counts[s]) if jobs else "jobs: none"]
+    svcs = st.get("services") or {}
+    if svcs:
+        lines += ["", "| service | model | GPUs | state | running jobs | in-flight budget |", "|---|---|---|---|---|---|"]
+        for k, v in svcs.items():
+            nrun = sum(j["state"] == "running" and j.get("service") == k for j in jobs)
+            state = v["state"] + (f" ({v['reason']})" if v.get("reason") else "")
+            lines.append(f"| {k} | {v['model']} | {','.join(map(str, v['gpus']))} | {state} | {nrun} | "
+                         f"{v.get('slots') or '-'} |")
     if not show_all:
         recent = [j for j in jobs if j["state"] not in TERMINAL][:] + [j for j in jobs if j["state"] in TERMINAL][-10:]
         jobs = sorted(recent, key=lambda j: j["seq"])
     if not jobs:
         return "\n".join(lines)
     order = {j["id"]: i + 1 for i, j in enumerate(sorted((j for j in jobs if j["state"] == "queued"),
-                                                         key=lambda j: (-j["priority"], j["seq"])))}
+                                                         key=_order))}
     lines += ["", "| job | state | prio | next | bench / protocol / model / split | progress | errors | elapsed | ETA | result |",
               "|---|---|---|---|---|---|---|---|---|---|"]
     for j in jobs:
@@ -324,6 +365,10 @@ def ls(ws: Workspace, show_all: bool = False) -> str:
         result = (f"acc {acc:.3f}" if isinstance(acc, (int, float)) else "") + (f" checks {res['checks']}" if res.get("checks") else "")
         if j["state"] == "failed":
             result = (j.get("error") or "")[:60]
+        elif j["state"] == "queued" and j.get("retry"):
+            wait = (_t(j.get("retry_after")) or 0) - time.time()
+            result = f"retry {j.get('tries', 0) + 1}" + (f" in {_dur(wait)}" if wait > 0 else "") + \
+                     f": {(j.get('error') or '')[:45]}"
         elif j["state"] in ("skipped", "cancelled") and j.get("note"):
             result = j["note"][:60]
         state = j["state"] + (" (cancelling)" if j.get("cancel_requested") and j["state"] == "running" else "")
@@ -356,7 +401,13 @@ def show(ws: Workspace, ref: str, lines: int = 20) -> str:
            f"  priority  {j['priority']}   gpus {j.get('gpus', 0)}   concurrency {j.get('concurrency') or 'default'}",
            f"  progress  {pr['done']}/{pr['n']} samples, {pr['errors']} error(s), elapsed {_dur(pr['elapsed'])}, ETA {_dur(pr['eta'])}",
            f"  times     added {j.get('added')}  started {j.get('started', '-')}  finished {j.get('finished', '-')}",
-           f"  attempts  {j.get('attempts', 0)}" + (f"   pid {j['pid']} on {j.get('host')}" if j.get("pid") else "")]
+           f"  attempts  {j.get('attempts', 0)} started, {j.get('tries', 0)} tried since added / requeued"
+           + (f", next try after {j['retry_after']}" if j.get("retry") and j["state"] == "queued" else "")
+           + (f"   pid {j['pid']} on {j.get('host')}" if j.get("pid") else "")]
+    if j.get("service"):
+        sv = (st.get("services") or {}).get(j["service"])
+        out.append(f"  service   {j['service']}" + (f" ({sv['state']}, GPUs {sv['gpus']}, in-flight budget "
+                                                    f"{sv.get('slots') or '-'})" if sv else " (stopped)"))
     if j.get("note"):
         out.append(f"  note      {j['note']}")
     if j.get("error"):
@@ -443,6 +494,16 @@ class Daemon:
         self.host = socket.gethostname()
         self.pid = os.getpid()
         self.signalled = False
+        self.services: dict[str, dict] = {}  # serving groups this daemon started (mirrored to state.json)
+        self.backend = None
+        self._gcache: dict[str, dict | None] = {}
+        self._warned: set = set()
+        if self.cfg["serving"]:
+            name = self.cfg["serving"]
+            if name not in SERVING:
+                raise ConfigError(f"[queue] serving = {name!r} is not registered (add a @register_serving plugin; "
+                                  f"have: {', '.join(sorted(SERVING)) or 'none'})")
+            self.backend = SERVING[name](ws)
 
     # -- helpers
     def _emit(self, msg: str) -> None:
@@ -465,9 +526,195 @@ class Daemon:
                     else:
                         j["state"] = "queued"
                         self.store.event("requeued", j["id"], reason="daemon was gone")
+            leftover = st.get("services") or {}
+            st["services"] = {}
             self.store.event("daemon_start", pid=self.pid, host=self.host)
+        for k, v in leftover.items():  # services a dead daemon left: stop them, their GPUs are re-split
+            if self.backend:
+                with contextlib.suppress(Exception):
+                    self.backend.down({**v["group"], "gpus": v["gpus"]})
+            self.store.event("service_down", service=k, reason="left by an earlier daemon")
         self._emit(f"daemon started (pid {self.pid}, max_jobs {self.cfg['max_jobs']}, "
-                   f"gpu_limit {self.ws.site.gpu_limit})")
+                   f"gpu_limit {self.ws.site.gpu_limit}, serving {self.cfg['serving'] or 'off'})")
+
+    # -- serving groups
+    def _group(self, j: dict) -> dict | None:
+        """The job's serving group (None: no backend, or the model is not served by the queue)."""
+        if not self.backend:
+            return None
+        if j["model"] not in self._gcache:
+            try:
+                self._gcache[j["model"]] = serving.group_of(models.load_spec(self.ws, j["model"]))
+            except BaseException as e:  # a broken spec fails the job at launch, not the daemon
+                if isinstance(e, KeyboardInterrupt):
+                    raise
+                self._gcache[j["model"]] = None
+        return self._gcache[j["model"]]
+
+    def _svc_group(self, svc: dict) -> dict:
+        return {**svc["group"], "gpus": list(svc["gpus"])}
+
+    def _down(self, key: str, reason: str) -> None:
+        svc = self.services.pop(key)
+        try:
+            self.backend.down(self._svc_group(svc))
+        except Exception as e:  # reported; the GPUs are only re-used once idle_gpus says they are free
+            self._emit(f"service {key} down raised {type(e).__name__}: {e}")
+        self.store.event("service_down", service=key, model=svc["model"], gpus=svc["gpus"], reason=reason)
+        self._emit(f"service {key} ({svc['model']}) stopped: {reason}; GPUs {svc['gpus']} released")
+
+    def _failed(self, st: dict, j: dict, error: str, **kw) -> None:
+        """A failed try (under the state lock): back to the END of the queue after a growing delay while
+        tries are left, else `failed`; then the circuit breaker."""
+        error = error[:500]
+        j.pop("pid", None)
+        tries, cap = j.get("tries", 0), self.cfg["max_attempts"]
+        if tries < cap:
+            delay = self.cfg["retry_delay_s"] * 2 ** (tries - 1) if tries > 0 else 0
+            j.update(state="queued", retry=True, error=error,
+                     retry_after=dt.datetime.fromtimestamp(time.time() + delay, dt.timezone.utc).isoformat(timespec="seconds"))
+            j.pop("finished", None)
+            self.store.event("failed", j["id"], error=error, retry=True, tries=tries, max_attempts=cap, **kw)
+            self._emit(f"{j['id']} failed (try {tries}/{cap}), retried after the other queued jobs in "
+                       f"{_dur(delay)}: {error[:200]}")
+        else:
+            j.update(state="failed", finished=now(), error=error)
+            self.store.event("failed", j["id"], error=error, tries=tries, max_attempts=cap, **kw)
+            self._emit(f"{j['id']} failed (try {tries}/{cap}, no tries left): {error[:200]}")
+        k = self.cfg["breaker_failures"]
+        if k <= 0:
+            return
+        sig = signature(error)
+        b = st["breaker"]
+        b["count"] = b["count"] + 1 if b.get("signature") == sig else 1
+        b["signature"] = sig
+        if b["count"] >= k and not st.get("paused"):
+            st["paused"] = True
+            st["paused_reason"] = f"{b['count']} consecutive failures with the same error: {sig}"
+            self.store.event("paused", reason=st["paused_reason"], breaker=True)
+            self._emit(f"queue PAUSED by the circuit breaker: {st['paused_reason']}")
+
+    def _succeeded(self, st: dict) -> None:
+        st["breaker"] = {"signature": None, "count": 0}
+
+    def _fail_group(self, key: str, error: str) -> None:
+        with self.store.edit() as st:
+            for j in sorted(st["jobs"].values(), key=lambda j: j["seq"]):
+                if eligible(j) and (self._group(j) or {}).get("key") == key:
+                    j["tries"] = j.get("tries", 0) + 1
+                    self._failed(st, j, error)
+
+    def _idle_gpus(self) -> list[int] | None:
+        fn = getattr(self.backend, "idle_gpus", None)
+        return fn() if fn else serving.nvidia_idle_gpus()
+
+    def _services(self, st: dict, starting_allowed: bool) -> None:
+        """Start, poll, drain and stop services so each group with work has one, within gpu_limit."""
+        active: dict[str, dict] = {}
+        running_on: dict[str, int] = {}
+        for j in st["jobs"].values():
+            if j["state"] == "running" and j.get("service"):
+                running_on[j["service"]] = running_on.get(j["service"], 0) + 1
+            if j["state"] not in ("queued", "running"):  # paused: queued work still keeps its service up
+                continue
+            g = self._group(j) if j["state"] == "queued" else None
+            key = g["key"] if g else j.get("service")
+            if not key:
+                continue
+            a = active.setdefault(key, {"key": key, "priority": j["priority"], "seq": j["seq"], "group": g,
+                                        "due": False})
+            a["priority"], a["seq"] = max(a["priority"], j["priority"]), min(a["seq"], j["seq"])
+            a["group"] = a["group"] or g
+            a["due"] = a["due"] or j["state"] == "running" or eligible(j)  # a job waiting to retry starts nothing
+        for key in list(self.services):  # no work left, or drained: stop it and free its GPUs
+            svc = self.services[key]
+            if running_on.get(key, 0) == 0 and (key not in active or svc["state"] == "draining"):
+                self._down(key, "drained to re-split GPUs" if svc["state"] == "draining" and key in active
+                           else "no queued or running job needs it")
+        for key, svc in list(self.services.items()):  # starting services: ready yet?
+            if svc["state"] != "starting":
+                continue
+            try:
+                info = self.backend.ready(self._svc_group(svc))
+            except Exception as e:
+                info, err = None, f"{type(e).__name__}: {e}"
+            else:
+                err = None
+            if info is not None:
+                svc.update(state="ready", endpoint=dict(info), ready_at=now())
+                self.store.event("service_ready", service=key, endpoint=svc["endpoint"])
+                self._emit(f"service {key} ({svc['model']}) ready on GPUs {svc['gpus']}")
+            elif err or time.time() - _t(svc["since"]) > self.cfg["serve_timeout_s"]:
+                self._down(key, "failed to start")
+                self._fail_group(key, f"service for {svc['model']} did not become ready"
+                                      + (f": {err}" if err else f" within {int(self.cfg['serve_timeout_s'])}s"))
+        if not starting_allowed:
+            return
+        todo = [a for a in active.values() if a["key"] not in self.services and a["group"] and a["due"]]
+        draining = any(v["state"] == "draining" for v in self.services.values())
+        if not todo and draining:
+            return
+        idle = self._idle_gpus()
+        if idle is None:
+            if todo and "idle" not in self._warned:
+                self._warned.add("idle")
+                self._emit("WARN cannot tell which GPUs are idle (no nvidia-smi and the backend has no idle_gpus): "
+                           "no service is started")
+            return
+        held = [g for v in self.services.values() for g in v["gpus"]]
+        free = [g for g in idle if g not in held]
+        job_gpus = sum(j.get("gpus", 0) for j in st["jobs"].values() if j["state"] == "running")
+        limit = self.ws.site.gpu_limit if self.ws.site.gpu_limit is not None else len(held) + len(free)
+        room = limit - job_gpus - len(held)
+        want = serving.targets(list(active.values()), min(limit - job_gpus, len(held) + len(free)))
+        starving = False
+        for a in sorted(todo, key=lambda a: (-a["priority"], a["seq"])):
+            n = min(want[a["key"]], len(free), room)
+            if n < 1:
+                starving = starving or want[a["key"]] > 0
+                continue
+            gpus, free, room = free[:n], free[n:], room - n
+            g = a["group"]
+            svc = {"key": a["key"], "model": g["model"], "group": g, "gpus": gpus, "state": "starting", "since": now()}
+            if self.cfg["per_gpu_concurrency"]:
+                svc["slots"] = self.cfg["per_gpu_concurrency"] * len(gpus)
+                svc["slots_dir"] = str(self.store.dir / "inflight" / f"{a['key']}-{int(time.time() * 1000)}")
+            try:
+                self.backend.up(self._svc_group(svc), list(gpus))
+            except Exception as e:
+                free += gpus
+                room += len(gpus)
+                with contextlib.suppress(Exception):
+                    self.backend.down(self._svc_group(svc))
+                self._fail_group(a["key"], f"service for {g['model']} failed to start: {type(e).__name__}: {e}")
+                continue
+            self.services[a["key"]] = svc
+            self.store.event("service_up", service=a["key"], model=g["model"], gpus=gpus)
+            self._emit(f"service {a['key']} ({g['model']}) starting on GPUs {gpus}")
+        if draining:
+            return
+        # one service gives GPUs back at a time: to a group with none (it drains, then restarts smaller),
+        # or to itself when free GPUs would at least double it (it drains, then restarts bigger)
+        live = [(k, v) for k, v in self.services.items() if v["state"] != "draining"]
+        if starving:
+            over = sorted(((len(v["gpus"]) - want.get(k, 0), k) for k, v in live), reverse=True)
+            if over and over[0][0] > 0:
+                self._drain(over[0][1], "another group has no GPUs")
+            return
+        for k, v in live:
+            deficit = want.get(k, 0) - len(v["gpus"])
+            if v["state"] == "ready" and deficit >= len(v["gpus"]) and len(free) >= deficit and room >= deficit:
+                self._drain(k, f"restarts on {want[k]} GPUs")
+                return
+
+    def _drain(self, key: str, reason: str) -> None:
+        self.services[key].update(state="draining", reason=reason)
+        self.store.event("service_draining", service=key, reason=reason)
+        self._emit(f"service {key} draining: {reason}; its running jobs finish, new ones wait")
+
+    def _publish_services(self) -> None:
+        with self.store.edit() as st:
+            st["services"] = {k: dict(v) for k, v in self.services.items()}
 
     def _kill(self, jid: str) -> None:
         proc, fh = self.children.pop(jid)
@@ -481,6 +728,14 @@ class Daemon:
                     os.killpg(proc.pid, signal.SIGKILL)
                 proc.wait()
         fh.close()
+
+    def _wrote_result(self, j: dict) -> bool:
+        """Did this attempt finish its run (run.json written after the job started)?"""
+        p = self.ws.runs_dir / j["run_id"] / "run.json"
+        try:
+            return (_t(read_json(p).get("finished")) or 0) >= (_t(j.get("started")) or 0)
+        except (OSError, ValueError):
+            return False
 
     def _result(self, j: dict, rc: int) -> dict:
         res = {"rc": rc}
@@ -507,18 +762,21 @@ class Daemon:
                 j["finished"] = now()
                 j.pop("pid", None)
                 j.pop("cancel_requested", None)  # finished before the cancel was handled
-                if rc in (0, 1):
+                if rc == 0 or (rc == 1 and self._wrote_result(j)):  # 1 = a check FAILed; a crash also exits 1
                     j["state"] = "done"
+                    for k in ("retry", "retry_after", "error"):
+                        j.pop(k, None)
                     j["result"] = self._result(j, rc)
                     self.store.event("done", jid, **{k: v for k, v in j["result"].items() if k != "n_total"})
+                    self._succeeded(st)
+                    self._emit(f"{jid} done ({j['run_id']})")
                 else:
-                    j["state"] = "failed"
-                    j["error"] = f"vexp run exited {rc}: " + " | ".join(tail(self.store.log_path(jid), 3))[-300:]
-                    self.store.event("failed", jid, rc=rc)
-            self._emit(f"{jid} {j['state']} ({j['run_id']})")
+                    last = [ln for ln in tail(self.store.log_path(jid), 3) if ln.strip()]
+                    self._failed(st, j, f"vexp run exited {rc}: " + (last[-1].strip() if last else "")[-300:], rc=rc)
 
     def _launch(self, jid: str) -> None:
         with self.store.edit() as st:
+            st["jobs"][jid]["tries"] = st["jobs"][jid].get("tries", 0) + 1  # hook failures count as tries
             j = dict(st["jobs"][jid])
         try:
             for name in self.cfg["pre_job"]:
@@ -530,16 +788,23 @@ class Daemon:
             if isinstance(e, KeyboardInterrupt):
                 raise
             with self.store.edit() as st:
-                jj = st["jobs"][jid]
-                jj.update(state="failed", finished=now(), error=f"before start: {type(e).__name__}: {e}"[:500])
-                self.store.event("failed", jid, error=jj["error"])
-            self._emit(f"{jid} failed before start: {e}")
+                self._failed(st, st["jobs"][jid], f"before start: {type(e).__name__}: {e}")
             return
+        svc = self.services.get(j.get("service") or "")
+        threads = j.get("concurrency") or (svc or {}).get("slots")  # alone, a job may fill its service's budget
         cmd = [sys.executable, "-m", "vexp", "run", "-b", j["bench"], "-p", j["protocol"], "-m", j["model"],
-               "-s", j["split"]] + (["-j", str(j["concurrency"])] if j.get("concurrency") else [])
+               "-s", j["split"]] + (["-j", str(threads)] if threads else [])
         env = {**os.environ, "VEXP_SITE": self.ws.site.name, "VEXP_WORKSPACE": str(self.ws.root),
+               "PYTHONUNBUFFERED": "1",  # the job log is current, and a traceback is its last line
                "PYTHONPATH": os.pathsep.join(filter(None, [str(Path(__file__).resolve().parents[1]),
                                                             os.environ.get("PYTHONPATH")]))}
+        for k in (serving.ENDPOINTS_ENV, serving.INFLIGHT_DIR_ENV, serving.INFLIGHT_N_ENV):
+            env.pop(k, None)
+        if svc:
+            if (svc.get("endpoint") or {}).get("base_url"):
+                env[serving.ENDPOINTS_ENV] = json.dumps({j["model"]: svc["endpoint"]["base_url"]})
+            if svc.get("slots"):
+                env[serving.INFLIGHT_DIR_ENV], env[serving.INFLIGHT_N_ENV] = svc["slots_dir"], str(svc["slots"])
         self.store.logs.mkdir(parents=True, exist_ok=True)
         fh = open(self.store.log_path(jid), "a")
         fh.write(f"\n===== {now()} {jid} attempt {j.get('attempts', 0) + 1}: {' '.join(cmd[2:])}\n")
@@ -559,8 +824,8 @@ class Daemon:
         slots = self.cfg["max_jobs"] - len(running)
         gpus_free = None if self.ws.site.gpu_limit is None else self.ws.site.gpu_limit - sum(j.get("gpus", 0) for j in running)
         picked = []
-        for j in sorted((j for j in st["jobs"].values() if j["state"] == "queued"),
-                        key=lambda j: (-j["priority"], j["seq"])):
+        t = time.time()
+        for j in sorted((j for j in st["jobs"].values() if eligible(j, t)), key=_order):
             if slots <= 0:
                 break
             if gpus_free is not None and j.get("gpus", 0) > gpus_free:
@@ -568,6 +833,13 @@ class Daemon:
             busy = {_key(r) for r in running}
             if _key(j) in busy:
                 continue
+            g = self._group(j)
+            if g:  # a served model: only once its service is ready (not starting, not draining)
+                if self.services.get(g["key"], {}).get("state") != "ready":
+                    continue
+                j["service"] = g["key"]
+            else:
+                j.pop("service", None)
             j.update(state="running", started=now())
             j.pop("finished", None)
             running.append(j)
@@ -606,6 +878,10 @@ class Daemon:
             return False
         if stop == "drain":
             return bool(self.children)
+        if self.backend:
+            self._gcache = {}  # model specs are re-read every pass
+            self._services(self.store.read(), starting_allowed=not paused)
+            self._publish_services()
         if not paused:
             with self.store.edit() as st:
                 picked = self._pick(st)
@@ -634,7 +910,10 @@ class Daemon:
                 with self.store.edit() as st:
                     st["jobs"][jid]["state"] = "queued"
                     self.store.event("requeued", jid, reason="daemon exited")
+            for key in list(self.services):  # the daemon's services end with it: GPUs are freed
+                self._down(key, "daemon exited")
             with self.store.edit() as st:
+                st["services"] = {}
                 if st.get("daemon", {}) and st["daemon"].get("pid") == self.pid:
                     st["daemon"] = None
                 st["stop"] = None

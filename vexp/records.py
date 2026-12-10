@@ -48,7 +48,7 @@ def card(ws: Workspace, title: str, refs: list[str], commit: str = "?", who: str
     eid = next_id(exp_dir)
     dirs = [analysis.resolve(ws, r) for r in refs]
     runs = [read_json(d / "run.json") for d in dirs]
-    smoke = [r["run_id"] for r in runs if r.get("split") == "smoke"]
+    smoke = [r["run_id"] for r in runs if (r.get("split_alias") or r.get("split")) == "smoke"]
     if smoke:
         raise ConfigError(f"smoke runs only check the pipeline and are not results: {', '.join(smoke)}")
     today = dt.date.today().isoformat()
