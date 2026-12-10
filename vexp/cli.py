@@ -13,7 +13,7 @@ import sys
 import time
 from pathlib import Path
 
-from . import __version__, analysis, benches, checks, config, confirm, manifests, manual, models, records, remote, runner, scaffold, stats
+from . import __version__, analysis, benches, checks, config, confirm, jobqueue, manifests, manual, models, records, remote, runner, scaffold, stats
 from .io import read_json
 from .registry import load_plugins
 
@@ -426,7 +426,9 @@ def cmd_skill(a):
 
 
 def cmd_wait(a):
-    """Block until a tmux session (started by --detach) ends; exit 3 if still running after --max-wait."""
+    """Block until a tmux session (started by --detach) or a queue job ends; exit 3 if still running."""
+    if jobqueue.is_job_ref(a.session):
+        return jobqueue.wait_job(_ws(a), a.session, a.max_wait)
     t0 = time.time()
     while subprocess.call(["tmux", "has-session", "-t", a.session], stderr=subprocess.DEVNULL) == 0:
         if time.time() - t0 > a.max_wait:
@@ -434,6 +436,55 @@ def cmd_wait(a):
             return 3
         time.sleep(min(30, a.max_wait))
     print(f"{a.session} finished")
+    return 0
+
+
+def cmd_queue(a):
+    ws = _ws(a)
+    act = a.action
+    if act == "add":
+        _apply_plan(ws, a)
+        a.split = a.split or "quick"
+        out = jobqueue.add(ws, list(_combos(ws, a)), a.priority, a.concurrency, a.gpus, a.note)
+        for jid, msg in out:
+            print(f"{'added ' + jid if jid != '-' else 'kept  -':<12} {msg}")
+        added = sum(j != "-" for j, _ in out)
+        st = jobqueue.Store(ws).read()
+        print(f"{added} job(s) added, {len(out) - added} already queued; daemon: {jobqueue.daemon_status(st)['text']}")
+        if not jobqueue.daemon_status(st)["alive"]:
+            print("WARN  no daemon is running on this site: start one with `vexp queue start`")
+        return 0
+    if act == "ls":
+        print(jobqueue.ls(ws, a.all))
+    elif act == "show":
+        print(jobqueue.show(ws, a.job, a.lines))
+    elif act == "skip":
+        print(jobqueue.skip(ws, a.job, a.note))
+    elif act == "cancel":
+        print(jobqueue.cancel(ws, a.job, a.note))
+    elif act == "requeue":
+        print(jobqueue.requeue(ws, a.job))
+    elif act == "edit":
+        print(jobqueue.edit_priority(ws, a.job, a.priority))
+    elif act in ("pause", "resume"):
+        jobqueue.set_flag(ws, "paused", act == "pause")
+        print("queue paused: running jobs continue, no new job starts" if act == "pause" else "queue resumed")
+    elif act == "stop":
+        st = jobqueue.Store(ws).read()
+        if not jobqueue.daemon_status(st)["alive"]:
+            print("no queue daemon is running")
+            return 0
+        jobqueue.set_flag(ws, "stop", "now" if a.now else "drain")
+        print("daemon stops now: running jobs are interrupted (finished samples kept) and queued again" if a.now
+              else "daemon exits when the running job(s) finish; queued jobs stay queued")
+    elif act == "start":
+        print(jobqueue.start_detached(ws))
+    elif act == "daemon":
+        return jobqueue.Daemon(ws, poll=a.poll).run(exit_when_empty=a.exit_when_empty)
+    elif act == "log":
+        print(jobqueue.runlog_entry(ws, a.title, a.who, _commit(ws), a.append))
+        if a.append:
+            print(f"appended to {ws.path('RUNLOG.md')}")
     return 0
 
 
@@ -544,9 +595,48 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--install", action="store_true")
     p.add_argument("--agents", default="claude,codex,gemini", help="comma list of claude, codex, gemini")
     p.add_argument("--dir", default="~", help="install root: ~ for every project (default), . for this project only")
-    p = add("wait", cmd_wait, "wait for a detached tmux session to end (exit 3 = still running)")
-    p.add_argument("session")
+    p = add("wait", cmd_wait, "wait for a detached tmux session or a queue job (j<N>) to end (exit 3 = still running)")
+    p.add_argument("session", help="tmux session name, or a queue job id such as j7")
     p.add_argument("--max-wait", type=int, default=540)
+    p = add("queue", cmd_queue, "job queue on a site: add / ls / show / skip / cancel / requeue / edit jobs; "
+                                "pause / resume / start / stop the daemon that runs them")
+    qs = p.add_subparsers(dest="action", required=True)
+    q = qs.add_parser("add", help="one job per bench x protocol x model x split (same confirmation gate as run)")
+    q.add_argument("-b", "--bench")
+    q.add_argument("-m", "--model")
+    q.add_argument("-s", "--split", help="default quick")
+    q.add_argument("-p", "--protocol", help="default: the bench's default_protocol")
+    q.add_argument("--plan", help="take bench / model / protocol / split from [plans.NAME]")
+    q.add_argument("--priority", type=int, default=0, help="higher runs first; ties run in the order added")
+    q.add_argument("-j", "--concurrency", type=int, help="passed to `vexp run -j`")
+    q.add_argument("--gpus", type=int, default=0, help="GPUs this job holds (counted against the site's gpu_limit)")
+    q.add_argument("--note")
+    q = qs.add_parser("ls", help="jobs with state, progress, errors, elapsed, ETA")
+    q.add_argument("--all", action="store_true", help="include every finished job")
+    q = qs.add_parser("show", help="one job: details, events, log tail")
+    q.add_argument("job")
+    q.add_argument("-n", "--lines", type=int, default=20)
+    for name, h in (("skip", "queued -> skipped"), ("cancel", "stop one running (or queued) job; finished samples are kept")):
+        q = qs.add_parser(name, help=h)
+        q.add_argument("job")
+        q.add_argument("--note", help="why (kept in the job and the RUNLOG draft)")
+    q = qs.add_parser("requeue", help="failed / cancelled / skipped / done -> queued (resumes the run)")
+    q.add_argument("job")
+    q = qs.add_parser("edit", help="change a job's priority")
+    q.add_argument("job")
+    q.add_argument("--priority", type=int, required=True)
+    qs.add_parser("pause", help="start no new job (running ones continue)")
+    qs.add_parser("resume", help="start jobs again")
+    qs.add_parser("start", help="start the daemon in tmux on this site (use with --on <site>)")
+    q = qs.add_parser("stop", help="daemon exits after the running job(s); --now interrupts and requeues them")
+    q.add_argument("--now", action="store_true")
+    q = qs.add_parser("daemon", help="run the daemon in the foreground (what `start` runs in tmux)")
+    q.add_argument("--poll", type=float, help="seconds between passes (default [queue] poll_s or 2)")
+    q.add_argument("--exit-when-empty", action="store_true", help="exit once nothing is queued or running")
+    q = qs.add_parser("log", help="draft a RUNLOG.md entry from jobs finished since the last --append")
+    q.add_argument("--title")
+    q.add_argument("--who", default="agent")
+    q.add_argument("--append", action="store_true")
     p = add("fetch", cmd_fetch, "copy named runs (run.json, predictions.jsonl) from a site to local storage")
     p.add_argument("site")
     p.add_argument("runs", nargs="+")
@@ -554,7 +644,7 @@ def parser() -> argparse.ArgumentParser:
 
 
 VERBS = ["init", "doctor", "list", "freeze", "budgets", "run", "runs", "table", "show", "cases", "compare",
-         "check", "log", "card", "new-bench", "new-model", "prepare", "preview", "manual", "confirm", "gate", "rules", "skill", "wait", "fetch"]
+         "check", "log", "card", "new-bench", "new-model", "prepare", "preview", "manual", "confirm", "gate", "rules", "skill", "wait", "fetch", "queue"]
 
 
 def main(argv: list[str] | None = None) -> int:

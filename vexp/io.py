@@ -6,16 +6,21 @@ import json
 from pathlib import Path
 
 
-def read_jsonl(p: Path) -> list[dict]:
+def read_jsonl(p: Path, tolerate_truncated_tail: bool = False) -> list[dict]:
+    """Rows of a JSONL file. With `tolerate_truncated_tail`, an unparseable *last* line (a process
+    killed mid-append) is ignored; a bad line anywhere else is still an error."""
     rows = []
     with open(p, encoding="utf-8") as f:
-        for i, line in enumerate(f, 1):
-            line = line.strip()
-            if line:
-                try:
-                    rows.append(json.loads(line))
-                except json.JSONDecodeError as e:
-                    raise ValueError(f"{p}:{i}: {e}") from None
+        lines = f.readlines()
+    for i, line in enumerate(lines, 1):
+        line = line.strip()
+        if line:
+            try:
+                rows.append(json.loads(line))
+            except json.JSONDecodeError as e:
+                if tolerate_truncated_tail and not any(x.strip() for x in lines[i:]):
+                    break
+                raise ValueError(f"{p}:{i}: {e}") from None
     return rows
 
 

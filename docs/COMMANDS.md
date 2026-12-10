@@ -87,7 +87,8 @@ answer bias, manifest unchanged since the run. Exit 1 on FAIL.
 
 ## `log`
 `vexp log <run> [...] [--title T] [--who W] [--command CMD] [--append]` — draft a RUNLOG.md entry
-(date, site, workspace commit, each run's accuracy and check verdict); `--append` writes it.
+(date, site, workspace commit, each run's accuracy and check verdict); `--append` writes it. For
+batches run by the queue, `vexp queue log` drafts the entry from the queue's events instead.
 
 ## `card`
 `vexp card "<question>" <control-run> <run> ...` — write `experiments/EXP-NNN-<slug>.md`: the runs with
@@ -163,8 +164,92 @@ few `vexp` commands and a five-line verdict, without writing eval scripts.
 
 ## `wait`
 `vexp --on <site> wait <session> [--max-wait SECONDS]` — block until a detached tmux session ends;
-exit 3 if it is still running after `--max-wait` (call again).
+exit 3 if it is still running after `--max-wait` (call again). Given a queue job id (`j7`) instead,
+it waits until that job reaches a final state: exit 0 for done / skipped / cancelled, 1 for failed,
+3 if still queued or running.
 
 ## `fetch`
 `vexp fetch <site> <run_id> [...]` — copy `run.json` and `predictions.jsonl` of named runs from a
 site's storage into the local storage, so `table`, `cases` and `compare` work locally.
+
+## `queue`
+A job queue on a site: a long-running daemon runs batches, so no agent has to stay around to wait and
+launch the next run. Agents and the researcher add, inspect, skip, cancel, requeue and re-prioritise
+jobs. Every action works with `--on <site>` (it runs in the site's checkout, against the site's
+storage). Use the queue for batch runs on a compute site; `vexp run` stays for small local runs.
+
+A **job** is one (bench, protocol, model, split): the unit `vexp run` resolves to one run id.
+States: `queued` → `running` → `done` | `failed` | `cancelled`; `queued` → `skipped` | `cancelled`.
+`done` means `vexp run` finished (exit 0, or 1 when a check FAILed: see the `checks` column);
+`failed` means it could not run (configuration error, crash, failing pre-job hook). Infrastructure
+errors on single samples are retried by the runner (`[defaults] retries`), never scored, and shown in
+the `errors` column; `requeue` retries what is left.
+
+`vexp queue add -b BENCH -m MODEL [-s SPLIT] [-p PROTOCOL] [--plan NAME] [--priority N] [-j N] [--gpus N]
+[--note TEXT]` — one job per combination of the comma lists (default split `quick`, default protocol
+the bench's `default_protocol`). The same gate as `vexp run`, at enqueue time: every combination must
+resolve (bench, protocol, model, frozen split) and be confirmed (`vexp confirm`) and allowed by the
+phase, or nothing is added. A combination already queued or running is not added twice. Higher
+`--priority` runs first; equal priorities run in the order added. `-j` is passed to `vexp run -j`.
+`--gpus` is how many GPUs the job holds (default 0; see the daemon).
+
+`vexp queue ls [--all]` — the daemon's state (running / paused / stopping / not running) and one row
+per job: state, priority, its place in line, samples done / total, errors, elapsed, ETA (running jobs,
+from the rate since it started) and the result (accuracy and check verdict, the error of a failed job,
+the note of a skipped or cancelled one). Finished jobs beyond the last 10 are hidden without `--all`.
+
+`vexp queue show <job> [-n LINES]` — one job in detail: run id, settings, progress, times, attempts,
+result or error, its events, and the last lines of its log (`<storage>/queue/logs/<job>.log`).
+
+`vexp queue skip <job> [--note WHY]` — a queued job becomes `skipped`; nothing else changes.
+
+`vexp queue cancel <job> [--note WHY]` — stop one running job: the daemon signals only that job's
+process group (SIGTERM, then SIGKILL after 10 s) within one poll; the other jobs keep running.
+Finished samples stay in the run's `predictions.jsonl`, so `requeue` (or a `vexp run` of the same
+combination) resumes where it stopped. A queued job is cancelled at once.
+
+`vexp queue requeue <job>` — a `failed`, `cancelled`, `skipped` or `done` job goes back to `queued`
+(it resumes its run; retries the errors left in a done one).
+
+`vexp queue edit <job> --priority N` — change a job's priority.
+
+`vexp queue pause` / `vexp queue resume` — while paused, no new job starts; running jobs continue.
+
+`vexp queue start` — start the daemon in a tmux session on this machine (`vexp --on <site> queue
+start` for a site), with its output in `<storage>/queue/daemon.log`. Refuses when a daemon is already
+running for this storage. `vexp queue daemon [--poll S] [--exit-when-empty]` is the same loop in the
+foreground, for your own supervisor (systemd, a batch job) or scripts.
+
+`vexp queue stop [--now]` — the daemon exits after the running job(s) finish; queued jobs stay
+queued for the next daemon. `--now` interrupts the running jobs instead (finished samples are kept),
+puts them back in the queue, and exits. A daemon killed by a signal (SIGTERM / SIGHUP / SIGINT) does
+the same as `--now`; jobs left `running` by a daemon that died are queued again when the next starts.
+
+`vexp queue log [--title T] [--who W] [--append]` — draft a RUNLOG.md entry from the jobs that reached
+a final state since the last `--append` (run id, accuracy, scored / total, errors, check verdict,
+elapsed; the note of a skipped or cancelled job; the error of a failed one). `--append` writes it.
+
+**The daemon.** Each pass (every `[queue] poll_s` seconds, default 2) it finishes the jobs whose
+process ended, handles cancel requests, then starts the next queued jobs by priority, then order
+added, while fewer than `[queue] max_jobs` (default 1) run and, when the site sets `gpu_limit`, the
+running jobs' `--gpus` stay within it (a job that does not fit waits; a smaller one may start). Each
+job runs as `python -m vexp run -b B -p P -m M -s S` in the workspace, in its own process group: the
+same code path as `vexp run` (confirmation, reuse of earlier outputs, retries, run lock, checks). The
+daemon signals only processes it started.
+
+**Pre-job hook.** `[queue] pre_job = ["name", ...]` calls functions a workspace plugin registers with
+`@register_pre_job("name")`, `fn(ws, job) -> None`, before each job starts; raising fails that job
+with the message. vexp does not serve models yet: jobs assume the endpoint is up, and this hook is
+where a workspace checks or starts it (e.g. waits for its own server's health URL).
+
+**Store.** `<storage>/queue/` on the site: `state.json` (jobs, flags, the daemon's pid / host /
+heartbeat; every change holds an exclusive `flock` on `.lock`), `events.jsonl` (append-only: added,
+started, done, failed, skipped, cancel_requested, cancelled, requeued, priority, paused, resumed,
+stop, daemon start / exit), `logs/<job>.log`, `daemon.log`.
+
+```toml
+[queue]               # optional; these are the defaults
+max_jobs = 1          # jobs run at once
+poll_s = 2            # seconds between daemon passes (also the cancel latency)
+pre_job = []          # @register_pre_job hooks called before each job
+```

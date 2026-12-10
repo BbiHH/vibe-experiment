@@ -21,7 +21,7 @@ from pathlib import Path
 from .config import ConfigError
 from .io import write_jsonl
 
-CORE_RULES_VERSION = 3
+CORE_RULES_VERSION = 4
 _TEMPLATE = resources.files("vexp") / "templates" / "workspace"
 _EXAMPLE_ONLY = {"benches/toy.toml", "models/mock-a.toml", "models/mock-b.toml"}
 

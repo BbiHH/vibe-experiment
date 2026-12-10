@@ -49,8 +49,10 @@ Shipped toward v0.2 (proposal `docs/design/v0.2-workspace-contract.md`): enforce
 - **Rescoring** (shipped in 0.1: outputs are reused by input and re-scored, judge verdicts cached).
 - **Job records and `query`**: one record per batch of runs, and a filter over samples that replaces
   ad-hoc scripts.
+- **Job queue** (shipped in 0.2: `vexp queue`, a daemon per site runs jobs; skip / cancel one job).
 - **Model-server lifecycle** (extra): start and stop vLLM / SGLang within a site's GPU budget, and
-  plans that chain serve, run, stop, check.
+  plans that chain serve, run, stop, check. The queue's `@register_pre_job` hook is the attachment
+  point: a built-in `ensure_model` would start the endpoint before a job and count its `--gpus`.
 - **Clustered statistics** (shipped in 0.1: a cluster-bootstrap CI in `compare` for benches with a
   `group_key`): next, clustered CIs on single-run accuracies.
 

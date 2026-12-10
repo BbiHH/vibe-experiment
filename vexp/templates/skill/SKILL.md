@@ -145,13 +145,27 @@ vexp check <run>                     # PASS / WARN / FAIL run checks
 Never cat `predictions.jsonl` or whole logs into context; never diff id lists by eye. A missing
 comparison or check is a framework proposal (HANDOFF.md), not a one-off script.
 
-## 6. Remote GPUs (only configured sites)
+## 6. Remote GPUs (only configured sites): batches go through the queue
+
+On a compute site a long-running daemon runs the jobs; you only add, inspect, skip, cancel and
+requeue them. Do not start batches by hand in tmux and do not wait around to launch the next run.
+A job is one bench x protocol x model x split; `add` applies the same confirmation gate as `run`.
 
 ```bash
-vexp --on <site> --detach run -b <bench> -m <model> -s standard   # tmux on the site, prints the session
-vexp --on <site> wait <session>                                   # exit 3 = still running: call again
-vexp fetch <site> <run-id>                                        # then compare / cases locally
+vexp --on <site> queue add -b <bench> -m <models> -p <protocols> -s standard [--priority 5]
+vexp --on <site> queue start                 # once: the daemon in tmux (refuses if one is running)
+vexp --on <site> queue ls                    # state, done/total samples, errors, elapsed, ETA
+vexp --on <site> queue show <job>            # details, events, log tail
+vexp --on <site> queue skip <job> --note "<why>"     # a queued job the user no longer wants
+vexp --on <site> queue cancel <job> --note "<why>"   # stops only that running job; samples kept
+vexp --on <site> queue requeue <job>         # resume a cancelled / failed job
+vexp --on <site> wait <job>                  # exit 3 = still running: call again later
+vexp --on <site> queue log --append          # RUNLOG entry for the jobs that finished
+vexp fetch <site> <run-id>                   # then compare / cases locally
 ```
+
+Skipping, cancelling and re-prioritising are the user's calls when they change what gets measured:
+do them when asked, with their reason in `--note`. `vexp run` is for small local runs.
 
 ## 7. Report in five lines, then record
 
