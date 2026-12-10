@@ -7,7 +7,8 @@
 **你问了 Agent 一个 5 分钟的问题，它给你搭了一条评测流水线。**
 
 vexp 是 Claude Code、Codex、Gemini CLI 的外挂插件，让 LLM 和多模态大模型实验<br>
-保持小、可复用、几分钟出结论，而且 bench 和指标都由你自己定。
+保持小、可复用、几分钟出结论，而且 bench 和指标都由你自己定。<br>
+**按自己的研究需要，组建一套自己的 personal bench，用它快速验证每一个想法。**
 
 ![python](https://img.shields.io/badge/python-3.11%2B-blue)
 ![dependencies](https://img.shields.io/badge/dependencies-0-brightgreen)
@@ -28,8 +29,10 @@ vexp 是 Claude Code、Codex、Gemini CLI 的外挂插件，让 LLM 和多模态
 **vexp 做什么。** 把 Agent 缺的研究习惯交给它，分三部分：
 
 1. **一个 skill**，给 Agent 读：先跑小的，在同一批样本上配对比较，给出结论，改动任何影响结果的东西前先问你。
-2. **一个有 20 个动词的命令行**，每一步都是一条命令（`freeze`、`run`、`compare`……），不用新写代码。
+2. **一个有 25 个动词的命令行**，每一步都是一条命令（`freeze`、`run`、`compare`……），不用新写代码。
 3. **一套 workspace 结构**：benchmark、模型、冻结的样本 id 和实验记录，放在你自己的一个小 git 仓库里。
+
+**你自己的 personal bench。** 公开榜单很少正好在问你关心的问题。用 vexp，你可以按自己的研究需要组建一套 bench：挑出和你相关的公开 benchmark，加上你自己的 probe 集（一个 JSONL 文件，放你关心的那些例子），选一个现成的指标或自己写一个，再写清楚每个 bench 怎么评。冻结一次之后，每个新想法、新 prompt、新 checkpoint 都是在同一批样本上的一次快速配对测试，和你以前跑过的所有结果都能直接比较。
 
 **你得到什么。** 几分钟内，在 32–128 条冻结的、有代表性的样本上给出答案，并告诉你差异是真的还是噪声；同时留下记录，你、合作者或另一个 Agent 之后都能接着做。
 

@@ -7,7 +7,8 @@
 **You asked your agent a five-minute question. It built an eval pipeline.**
 
 vexp is a plug-in for Claude Code, Codex and Gemini CLI that keeps LLM and MLLM experiments<br>
-small, reusable and verified in minutes, with your own benches and your own metrics.
+small, reusable and verified in minutes, with your own benches and your own metrics.<br>
+**Build a personal bench around your own research questions, and test every idea on it in minutes.**
 
 ![python](https://img.shields.io/badge/python-3.11%2B-blue)
 ![dependencies](https://img.shields.io/badge/dependencies-0-brightgreen)
@@ -35,9 +36,15 @@ number you can't trust.
 
 1. **A skill** the agent reads: start small, compare on the same samples, report a verdict, and ask you
    before changing anything that affects results.
-2. **A CLI with 20 verbs**, so each step is one command (`freeze`, `run`, `compare`, …), not new code.
+2. **A CLI with 25 verbs**, so each step is one command (`freeze`, `run`, `compare`, …), not new code.
 3. **A workspace layout**: benchmarks, models, frozen sample ids and experiment records in a small git
    repo you own.
+
+**Your personal bench.** Public leaderboards rarely ask your question. With vexp you assemble your
+own bench for your research: pick the public benchmarks that matter to you, add your own probe sets
+(a JSONL file of the cases you care about), choose or write the metric, and write down how each one
+is evaluated. Freeze it once, and every new idea, prompt or checkpoint is a quick, paired test on the
+same samples, comparable with everything you ran before.
 
 **What you get back.** An answer in minutes from 32–128 frozen, representative samples. It says
 whether the difference is real or noise, and it leaves a record that you, a collaborator or another
