@@ -12,7 +12,7 @@ parsers, and you do not edit the framework.** A five-minute question must stay a
 ## 0. Find the workspace (once per session)
 
 ```bash
-vexp --version          # missing? pip install git+https://github.com/<owner>/vibe-experiment
+vexp --version          # missing? pip install git+https://github.com/BbiHH/vibe-experiment
 vexp doctor             # finds the workspace: $VEXP_WORKSPACE, else the nearest vexp.toml upwards
 vexp list               # benches (protocols, frozen splits), models, sites
 ```

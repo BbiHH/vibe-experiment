@@ -127,7 +127,7 @@ Upgrade vexp without touching your project; move to a GPU server without changin
 Three commands, no GPU, no API key:
 
 ```bash
-pip install git+https://github.com/<you>/vibe-experiment
+pip install git+https://github.com/BbiHH/vibe-experiment
 vexp init my-lab --example && cd my-lab     # a workspace with a toy bench and two mock models
 vexp skill --install                        # teach Claude Code, Codex and Gemini CLI how to use it
 ```

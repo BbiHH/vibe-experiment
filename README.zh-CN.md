@@ -112,7 +112,7 @@ read next    `vexp skill` (the full rules), then the workspace's AGENTS.md
 三条命令，不需要 GPU，也不需要 API key：
 
 ```bash
-pip install git+https://github.com/<you>/vibe-experiment
+pip install git+https://github.com/BbiHH/vibe-experiment
 vexp init my-lab --example && cd my-lab     # 一个带 toy bench 和两个 mock 模型的工作区
 vexp skill --install                        # 教会 Claude Code、Codex 和 Gemini CLI 怎么用它
 ```
