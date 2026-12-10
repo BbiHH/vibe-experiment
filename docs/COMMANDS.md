@@ -239,8 +239,67 @@ daemon signals only processes it started.
 
 **Pre-job hook.** `[queue] pre_job = ["name", ...]` calls functions a workspace plugin registers with
 `@register_pre_job("name")`, `fn(ws, job) -> None`, before each job starts; raising fails that job
-with the message. vexp does not serve models yet: jobs assume the endpoint is up, and this hook is
-where a workspace checks or starts it (e.g. waits for its own server's health URL).
+with the message. Without a serving backend (below) jobs assume the model endpoint is up, and this
+hook is where a workspace checks it.
+
+**Serving groups.** With `[queue] serving = "<backend>"`, the daemon starts and stops model services
+itself. A model is served by the queue when its spec has a `[serve]` table holding every server-side
+setting: `weights` (required: the served checkpoint) and every server parameter (dtype,
+max_model_len, image processor settings such as `max_pixels`, chat template, ...). Generation settings
+(temperature, max_tokens, system prompt, prompt format) stay outside `[serve]`: they are per request.
+Jobs share a service exactly when their `[serve]` tables are equal (the group key is a hash of
+`[serve]`, not the model's name): the same name with another `max_pixels` gets its own service; two
+specs differing only in temperature share one. `[serve]` is part of the model identity (server
+settings change outputs), so adding it changes that model's run ids and needs a new `vexp confirm`;
+specs without it keep theirs. With `like = "<model>"`, a `[serve]` table overrides single keys of the
+parent's. Models without `[serve]` run as before.
+
+The daemon, each pass:
+- starts a group's service when the group has queued work and GPUs, on GPUs the backend reports idle
+  (never on busy ones), within the site's `gpu_limit` minus the `--gpus` of running jobs;
+- splits the GPUs equally between the groups with queued or running jobs (one model: all of them;
+  two: 2 + 2 of 4; the remainder, and the GPUs when there are more groups than GPUs, go to groups in
+  priority order);
+- starts a group's jobs only once its service is ready, and passes each job its service's endpoint
+  (the backend's `base_url`; `kind = "openai"` models use it instead of their `base_url`);
+- stops a service once no queued or running job needs it, which frees its GPUs; all services stop
+  when the daemon exits;
+- never interrupts a running job to re-split GPUs. When a group has no GPU, the service holding the
+  most above its share *drains*: it starts no new job, and once its running jobs finish it stops and
+  restarts smaller. A service also drains to restart bigger when free GPUs would at least double it.
+  One service drains at a time;
+- fails the queued jobs of a group whose service raises on `up`, or is not ready after
+  `[queue] serve_timeout_s` (default 1800); `requeue` retries them.
+While paused, services with queued work stay up; no new service starts.
+
+**Backend.** The workspace implements serving (vexp ships no server code) with a plugin:
+
+```python
+from vexp import register_serving
+
+@register_serving("my_vllm")
+def make(ws):
+    return MyBackend(ws)   # an object with:
+# up(group, gpus)   start the service for group on these GPU ids; return quickly
+# ready(group)      None while starting; when ready a dict, e.g. {"base_url": "http://host:port/v1"}
+# down(group)       stop it and free its GPUs
+# idle_gpus()       optional: GPU ids nobody uses; default `nvidia-smi` (GPUs with no process);
+#                   when neither works, no service is started
+```
+
+`group` is `{"key", "model", "serve", "spec", "gpus"}` (`spec` is the model spec; `gpus` the GPU ids it
+holds). How many replicas a service runs on its GPUs is the backend's choice.
+
+**In-flight budget.** With `[queue] per_gpu_concurrency = N`, a service on G GPUs allows N x G model
+requests in flight, shared by all running jobs of its group (16 per GPU on 4 GPUs: 64). Each job's
+process takes a slot (a `flock`ed file under `<storage>/queue/inflight/`) around every model call, so
+one job alone can use the whole budget and four jobs share it. A served job gets `-j` = the budget as
+its thread count unless the job was added with `-j`, which then caps that job alone (within the shared
+budget). Judge calls are not counted. Without `per_gpu_concurrency`, jobs use `-j` or
+`[defaults] concurrency` as before. Concurrency changes no run id.
+
+`vexp queue ls` lists the services (key, model, GPUs, state: starting / ready / draining, running jobs,
+in-flight budget); `queue show` names a job's service.
 
 **Store.** `<storage>/queue/` on the site: `state.json` (jobs, flags, the daemon's pid / host /
 heartbeat; every change holds an exclusive `flock` on `.lock`), `events.jsonl` (append-only: added,
@@ -248,8 +307,11 @@ started, done, failed, skipped, cancel_requested, cancelled, requeued, priority,
 stop, daemon start / exit), `logs/<job>.log`, `daemon.log`.
 
 ```toml
-[queue]               # optional; these are the defaults
-max_jobs = 1          # jobs run at once
-poll_s = 2            # seconds between daemon passes (also the cancel latency)
-pre_job = []          # @register_pre_job hooks called before each job
+[queue]                    # optional; these are the defaults
+max_jobs = 1               # jobs run at once
+poll_s = 2                 # seconds between daemon passes (also the cancel latency)
+pre_job = []               # @register_pre_job hooks called before each job
+# serving = "my_vllm"      # @register_serving backend: the daemon starts / stops [serve] models' services
+# per_gpu_concurrency = 16 # model requests in flight per serving GPU, shared by the group's jobs
+# serve_timeout_s = 1800   # a service not ready by then fails its queued jobs
 ```

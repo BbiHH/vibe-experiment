@@ -21,6 +21,7 @@ PROTOCOLS: dict = {}
 MODEL_KINDS: dict = {}
 PREPARERS: dict = {}
 PRE_JOB: dict = {}
+SERVING: dict = {}
 _loaded: set = set()
 
 
@@ -39,6 +40,7 @@ register_scorer = _reg(SCORERS, "scorer")
 register_protocol = _reg(PROTOCOLS, "protocol")
 register_model_kind = _reg(MODEL_KINDS, "model kind")
 register_prepare = _reg(PREPARERS, "prepare step")  # fn(ws, spec, args) -> {"rows": n, "files": [...], ...}
+register_serving = _reg(SERVING, "serving backend")  # fn(ws) -> object with up / ready / down (serving.py)
 register_pre_job = _reg(PRE_JOB, "pre-job hook")   # fn(ws, job) -> None; raise to fail the job (`[queue] pre_job`)
 
 

@@ -27,6 +27,7 @@ Behaviour, the same for every workspace:
 """
 from __future__ import annotations
 
+import contextlib
 import datetime as dt
 import json
 import os
@@ -39,7 +40,7 @@ from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
-from . import __version__, benches, confirm, judge, manifests, models, stats
+from . import __version__, benches, confirm, judge, manifests, models, serving, stats
 from .config import ConfigError, Workspace
 from .io import append_jsonl, read_json, read_jsonl, sha256_text, stable_hash, write_json, write_jsonl
 from .registry import SCORERS
@@ -251,6 +252,7 @@ def _run(ws, rid, out, bench, model, split, protocol, spec, mspec, jd, concurren
     retries = int(ws.defaults.get("retries", 2))
     backoff = float(ws.defaults.get("retry_backoff_s", 2.0))
     lock = threading.Lock()
+    slots = serving.slots_from_env()  # a queue job on a shared service: in-flight budget across its jobs
 
     def one(row: dict) -> dict:
         s = by_id[row["sample_id"]]
@@ -263,7 +265,8 @@ def _run(ws, rid, out, bench, model, split, protocol, spec, mspec, jd, concurren
         res = None
         for attempt in range(retries + 1):
             try:
-                res = call(prompt, {**extra, **private, "_spec": spec})
+                with (slots.take() if slots else contextlib.nullcontext()):
+                    res = call(prompt, {**extra, **private, "_spec": spec})
                 break
             except Exception as e:  # infrastructure error: retried with backoff, then recorded, never scored
                 failures.append(f"{type(e).__name__}: {e}")
