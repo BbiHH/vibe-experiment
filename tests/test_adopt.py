@@ -127,3 +127,8 @@ def test_needs_a_serve_table_and_a_vouching_backend(aws, monkeypatch):
     monkeypatch.setitem(SERVING, "vouch", NoVerify)
     with pytest.raises(ConfigError, match="verify_adopt"):
         adopt.check(config.load(), "mock-a")
+
+
+def test_adopt_runs_where_the_runs_are():
+    from vexp import remote
+    assert "adopt" in remote.REMOTE_VERBS
