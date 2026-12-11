@@ -372,6 +372,35 @@ def cmd_confirm(a):
           + (f" ({len(objs) - len(todo)} already confirmed)" if len(objs) > len(todo) else ""))
 
 
+def cmd_adopt(a):
+    from . import adopt
+    ws = _ws(a)
+    results = [adopt.check(ws, m) for m in _csv(a.model)]
+    lines = [ln for r in results for ln in adopt.describe(r) + [""]]
+    mode = confirm.mode(ws)
+    if a.show or not any(r["ok"] for r in results):
+        print("\n".join(lines).rstrip())
+        if not any(r["ok"] for r in results):
+            print("\nnothing to adopt")
+        return 0
+    if mode == "tty":
+        said, how = confirm.ask_tty(lines), "tty"
+    elif mode == "off":
+        said, how = "", "off"
+        print("\n".join(lines).rstrip())
+    else:
+        said = (a.said or "").strip()
+        if not said:
+            raise config.ConfigError("record mode needs the researcher's own words: "
+                                     "show them the check (--show), then pass --said \"<what they said>\"")
+        print("\n".join(lines).rstrip())
+        how = "record"
+    lines = [ln for r in results if (ln := adopt.record(ws, r, said, how))]
+    print(f"\nadopted {sum(len(r['ok']) for r in results)} run(s) in {adopt.path(ws)}; "
+          "add to DECISIONS.md in the workspace:\n" + "\n".join(lines))
+    return 0
+
+
 def cmd_gate(a):
     ws = _ws(a)
     ph = confirm.phases(ws)
@@ -598,6 +627,11 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--width", type=int, default=600)
     p = add("manual", cmd_manual, "write or refresh benches/<name>.md, the bench's evaluation manual")
     p.add_argument("bench", nargs="?", help="bench name(s), comma-separated; default: all")
+    p = add("adopt", cmd_adopt, "let a model's runs from before its [serve] table count for its [serve] identity "
+            "(the serving backend vouches run by run; the researcher confirms)")
+    p.add_argument("-m", "--model", required=True, help="comma-separated")
+    p.add_argument("--said", help="record mode: the researcher's own words")
+    p.add_argument("--show", action="store_true", help="print the check; record nothing")
     p = add("confirm", cmd_confirm, "record the researcher's yes for settings that change results (benches x protocols, models)")
     p.add_argument("-b", "--bench")
     p.add_argument("-p", "--protocol", help="default: every protocol of the bench")
@@ -660,7 +694,7 @@ def parser() -> argparse.ArgumentParser:
 
 
 VERBS = ["init", "doctor", "list", "freeze", "budgets", "run", "runs", "table", "show", "cases", "compare",
-         "check", "log", "card", "new-bench", "new-model", "prepare", "preview", "manual", "confirm", "gate", "rules", "skill", "wait", "fetch", "queue"]
+         "check", "log", "card", "new-bench", "new-model", "prepare", "preview", "manual", "adopt", "confirm", "gate", "rules", "skill", "wait", "fetch", "queue"]
 
 
 def main(argv: list[str] | None = None) -> int:

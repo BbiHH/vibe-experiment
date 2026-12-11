@@ -179,6 +179,17 @@ counts. `vexp confirm --list` shows what is confirmed, changed since, or not con
 local checkout and commit `confirmed.toml`: a remote site reads it from its own checkout of the
 workspace (`confirm` and `gate` do not run with `--on`).
 
+## `adopt`
+`vexp adopt -m MODELS (--show | --said "<the researcher's words>")` — after a model gets a `[serve]`
+table (its identity changes), let its earlier runs count for the new identity, so their outputs are
+reused instead of asked again. Candidates are this model's runs under the identity it has without
+`[serve]`; the serving backend (`[queue] serving`) must vouch for each run with
+`verify_adopt(group, runs) -> {run_id: (ok, reason)}` from its own evidence (server logs, launch
+records); runs it cannot vouch for are refused and listed. `--show` prints the check and records
+nothing; the yes is recorded as for `confirm` (record mode: `--said`; tty mode: at a terminal) in
+`<storage>/adopted.toml`, beside the runs, and the command prints the DECISIONS.md line to add. Run it
+where the runs are (`vexp --on <site> adopt ...`).
+
 ## `rules`
 `vexp rules` — print the current core agent-rules block. `vexp rules --update` replaces the core block
 in this workspace's `AGENTS.md` with the current version and leaves the project rules (everything

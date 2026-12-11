@@ -106,16 +106,18 @@ def input_hash(prompt: str, extra: dict) -> str:
 
 
 def _reusable(ws: Workspace, out: Path, model_identity: str) -> dict[str, tuple[dict, str, tuple]]:
-    """Model outputs (by input_hash) from other runs of the same model identity."""
+    """Model outputs (by input_hash) from other runs of the same model identity, or adopted for it."""
     found: dict[str, tuple[dict, str, tuple]] = {}
     if not ws.runs_dir.exists():
         return found
+    from .adopt import adopted_runs
+    adopted = adopted_runs(ws, model_identity)  # earlier runs `vexp adopt` vouched for (served as [serve] says)
     for d in sorted(ws.runs_dir.iterdir()):
         meta_p, pred_p = d / "run.json", d / "predictions.jsonl"
         if d == out or not meta_p.exists() or not pred_p.exists():
             continue
         m = read_json(meta_p)
-        if m.get("model_identity") != model_identity:
+        if m.get("model_identity") != model_identity and m.get("run_id") not in adopted:
             continue
         for r in read_jsonl(pred_p):
             if r.get("status") == "ok" and r.get("input_hash"):
