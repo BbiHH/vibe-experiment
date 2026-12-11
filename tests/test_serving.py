@@ -397,3 +397,20 @@ def test_equal_priority_groups_do_not_take_turns(sws):
     drains = [e["reason"] for e in _events("service_draining")]
     assert set(drains) <= {"restarts on 2 GPUs"}, drains          # growing once the others are done is fine
     assert len(ups) == 3 + len(drains), ups                       # otherwise each model is served once
+
+
+
+def test_job_slots_are_shared_by_ready_services(sws):
+    """A high-priority group does not hold every job slot while another loaded model has work."""
+    _model(sws, "a", max_pixels=1)
+    _model(sws, "b", max_pixels=2)
+    cli.main(["queue", "add", "-b", "toy", "-m", "a", "-s", "smoke,quick", "--priority", "5"])
+    cli.main(["queue", "add", "-b", "toy", "-m", "b", "-s", "smoke,quick"])
+    d = _daemon()
+    st = d.store.read()
+    ka, kb = (d._group(j)["key"] for j in (st["jobs"]["j1"], st["jobs"]["j3"]))
+    assert ka != kb
+    d.services = {k: {"state": "ready", "gpus": [i]} for i, k in enumerate((ka, kb))}
+    d.cfg["max_jobs"] = 2
+    picked = d._pick(st)
+    assert sorted(d._group(st["jobs"][j])["key"] for j in picked) == sorted([ka, kb])   # one each, not both a

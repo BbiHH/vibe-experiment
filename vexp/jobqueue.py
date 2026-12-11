@@ -832,9 +832,23 @@ class Daemon:
         gpus_free = None if self.ws.site.gpu_limit is None else self.ws.site.gpu_limit - sum(j.get("gpus", 0) for j in running)
         picked = []
         t = time.time()
-        for j in sorted((j for j in st["jobs"].values() if eligible(j, t)), key=_order):
+        queue = sorted((j for j in st["jobs"].values() if eligible(j, t)), key=_order)
+        # served models: job slots are shared by the ready services that have work, so one high-priority
+        # group cannot hold every slot while other loaded models idle; slots no one else can use are free
+        ready = {k for k, v in self.services.items() if v["state"] == "ready"}
+        wanting = {g["key"] for j in queue if (g := self._group(j)) and g["key"] in ready}
+        wanting |= {j.get("service") for j in running if j.get("service") in ready}
+        share = -(-self.cfg["max_jobs"] // len(wanting)) if len(wanting) > 1 else None
+        per_svc: dict[str, int] = {}
+        for r in running:
+            if r.get("service"):
+                per_svc[r["service"]] = per_svc.get(r["service"], 0) + 1
+        for pass_ in ((0, 1) if share else (1,)):
+          for j in queue:
             if slots <= 0:
                 break
+            if j["state"] != "queued":
+                continue
             if gpus_free is not None and j.get("gpus", 0) > gpus_free:
                 continue  # a smaller job may still fit
             busy = {_key(r) for r in running}
@@ -844,7 +858,10 @@ class Daemon:
             if g:  # a served model: only once its service is ready (not starting, not draining)
                 if self.services.get(g["key"], {}).get("state") != "ready":
                     continue
+                if pass_ == 0 and per_svc.get(g["key"], 0) >= share:
+                    continue
                 j["service"] = g["key"]
+                per_svc[g["key"]] = per_svc.get(g["key"], 0) + 1
             else:
                 j.pop("service", None)
             j.update(state="running", started=now())
