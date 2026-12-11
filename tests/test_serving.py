@@ -371,3 +371,29 @@ def test_ls_shows_services(sws, capsys):
         for k in list(d.services):
             d._down(k, "test end")
     assert Path(sws / "storage/used.json").read_text() == "[]"
+
+
+def test_split_targets_keep_incumbents_at_equal_priority():
+    t = serving.targets
+    g = lambda k, p, seq, inc=False: {"key": k, "priority": p, "seq": seq, "incumbent": inc}
+    # 3 groups, 2 GPUs: the two holding services keep them though a newer seq would sort first
+    assert t([g("new", 0, 1), g("a", 0, 5, True), g("b", 0, 9, True)], 2) == {"a": 1, "b": 1, "new": 0}
+    # a higher priority still wins over an incumbent
+    assert t([g("hi", 3, 9), g("a", 0, 1, True), g("b", 0, 2, True)], 2) == {"hi": 1, "a": 1, "b": 0}
+
+
+def test_equal_priority_groups_do_not_take_turns(sws):
+    """More groups than GPUs, all priority 0: services finish their groups' work instead of draining in
+    turns each time the order of first queued jobs changes."""
+    st = sws / "storage"
+    (st / "idle.json").write_text("[0, 1]")
+    for m, px in (("a", 1), ("b", 2), ("c", 3)):
+        _model(sws, m, delay=0.01, max_pixels=px)
+    cli.main(["queue", "add", "-b", "toy", "-m", "a,b,c", "-s", "quick"])
+    cli.main(["queue", "add", "-b", "toy", "-m", "a,b,c", "-s", "smoke"])
+    _daemon().run(exit_when_empty=True)
+    assert all(j["state"] == "done" for j in _jobs().values())
+    ups = [e["model"] for e in _backend_log(st) if e["op"] == "up"]
+    drains = [e["reason"] for e in _events("service_draining")]
+    assert set(drains) <= {"restarts on 2 GPUs"}, drains          # growing once the others are done is fine
+    assert len(ups) == 3 + len(drains), ups                       # otherwise each model is served once

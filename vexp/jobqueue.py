@@ -661,17 +661,20 @@ class Daemon:
                 self._emit("WARN cannot tell which GPUs are idle (no nvidia-smi and the backend has no idle_gpus): "
                            "no service is started")
             return
+        for k, a in active.items():
+            a["incumbent"] = k in self.services and self.services[k]["state"] != "draining"
         held = [g for v in self.services.values() for g in v["gpus"]]
         free = [g for g in idle if g not in held]
         job_gpus = sum(j.get("gpus", 0) for j in st["jobs"].values() if j["state"] == "running")
         limit = self.ws.site.gpu_limit if self.ws.site.gpu_limit is not None else len(held) + len(free)
         room = limit - job_gpus - len(held)
         want = serving.targets(list(active.values()), min(limit - job_gpus, len(held) + len(free)))
-        starving = False
+        starving = None  # the highest priority among groups that should hold GPUs but got none
         for a in sorted(todo, key=lambda a: (-a["priority"], a["seq"])):
             n = min(want[a["key"]], len(free), room)
             if n < 1:
-                starving = starving or want[a["key"]] > 0
+                if want[a["key"]] > 0 and (starving is None or a["priority"] > starving):
+                    starving = a["priority"]
                 continue
             gpus, free, room = free[:n], free[n:], room - n
             g = a["group"]
@@ -696,10 +699,14 @@ class Daemon:
         # one service gives GPUs back at a time: to a group with none (it drains, then restarts smaller),
         # or to itself when free GPUs would at least double it (it drains, then restarts bigger)
         live = [(k, v) for k, v in self.services.items() if v["state"] != "draining"]
-        if starving:
-            over = sorted(((len(v["gpus"]) - want.get(k, 0), k) for k, v in live), reverse=True)
-            if over and over[0][0] > 0:
-                self._drain(over[0][1], "another group has no GPUs")
+        if starving is not None:
+            # only a service holding more than its share drains, the lowest priority first; with more groups
+            # than GPUs an incumbent keeps its GPUs unless a higher-priority group is waiting
+            prio = lambda k: active[k]["priority"] if k in active else float("-inf")
+            over = sorted((prio(k), -(len(v["gpus"]) - want.get(k, 0)), k) for k, v in live
+                          if len(v["gpus"]) > want.get(k, 0) and (want.get(k, 0) > 0 or prio(k) < starving))
+            if over:
+                self._drain(over[0][2], "another group has no GPUs")
             return
         for k, v in live:
             deficit = want.get(k, 0) - len(v["gpus"])

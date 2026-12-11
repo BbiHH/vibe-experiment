@@ -67,8 +67,10 @@ def targets(groups: list[dict], budget: int) -> dict[str, int]:
     """GPUs each active group should hold: an equal split of `budget`, the remainder (and, when there
     are more groups than GPUs, the GPUs themselves) going to groups in priority order.
 
-    groups: [{"key", "priority", "seq"}] for every group with queued or running jobs."""
-    order = sorted(groups, key=lambda g: (-g["priority"], g["seq"]))
+    groups: [{"key", "priority", "seq", "incumbent"?}] for every group with queued or running jobs. At equal
+    priority a group that already holds a service ("incumbent") comes first, so finishing jobs (which move
+    a group's first queued seq) never reorder groups and make services drain and restart in turns."""
+    order = sorted(groups, key=lambda g: (-g["priority"], not g.get("incumbent"), g["seq"]))
     out = {g["key"]: 0 for g in order}
     if budget <= 0 or not order:
         return out
