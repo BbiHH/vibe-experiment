@@ -50,19 +50,35 @@ def fmt_acc(m: dict) -> str:
     return f"{100 * m['accuracy']:.1f} ±{100 * (m['ci95'][1] - m['ci95'][0]) / 2:.1f}"
 
 
-def table(runs: list[dict], by_stratum: bool = False) -> str:
+def fmt_mean(name: str, v: float | None) -> str:
+    """A mean of a per-sample count; of a 0/1 count named `*_correct` it is a rate, shown in %."""
+    return "" if v is None else f"{100 * v:.1f}" if name.endswith("_correct") else f"{v:.2f}"
+
+
+def table(runs: list[dict], by_stratum: bool = False, means: list[str] = ()) -> str:
+    """`means`: extra columns from `_means` (index.records), e.g. `mean_tool_calls`."""
     if not runs:
         return "(no runs)"
-    head = "| bench | split | protocol | model | acc % (95% CI ±) | scored | err | unparsed |"
-    lines = [head, "|" + "---|" * 8]
+    extra = "".join(f" {k.removeprefix('mean_')}{' %' if k.endswith('_correct') else ''} |" for k in means)
+    head = f"| bench | split | protocol | model | acc % (95% CI ±) |{extra} scored | err | unparsed |"
+    lines = [head, "|" + "---|" * (8 + len(means))]
     for r in sorted(runs, key=lambda r: (r["bench"], r["split"], r["protocol"], r["model"])):
         m = r["metrics"]
-        lines.append(f"| {r['bench']} | {r.get('split_label') or r['split']} | {r['protocol']} | {r['model']} | {fmt_acc(m)} | "
+        vals = "".join(f" {fmt_mean(k, r.get('_means', {}).get(k))} |" for k in means)
+        lines.append(f"| {r['bench']} | {r.get('split_label') or r['split']} | {r['protocol']} | {r['model']} | {fmt_acc(m)} |{vals} "
                      f"{m['n_scored']}/{m['n_total']} | {m['n_error']} | {m['n_unparsed']} |")
         if by_stratum:
             for s, v in m["by_stratum"].items():
-                lines.append(f"|  | | | · {s} | {100 * v['accuracy']:.1f} | {v['n']} | | |")
+                lines.append(f"|  | | | · {s} | {100 * v['accuracy']:.1f} |{' |' * len(means)} {v['n']} | | |")
     return "\n".join(lines)
+
+
+def grid(cols: list[str], rows: list[tuple]) -> str:
+    """Query result as a Markdown table."""
+    def cell(v):
+        return "" if v is None else f"{v:.4g}" if isinstance(v, float) else str(v).replace("|", "\\|").replace("\n", " ")
+    return "\n".join(["| " + " | ".join(cols) + " |", "|" + "---|" * len(cols),
+                      *("| " + " | ".join(map(cell, r)) + " |" for r in rows)])
 
 
 def cases(run_dir: Path, which: str = "wrong", stratum: str | None = None, limit: int = 20) -> list[dict]:

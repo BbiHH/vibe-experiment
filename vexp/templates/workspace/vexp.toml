@@ -47,6 +47,9 @@ mode = "record"               # record: the agent records your words | tty: only
 # max_attempts = 3            # tries per failed job (retried behind the other jobs, growing delay)
 # breaker_failures = 3        # pause the queue after this many same-error failures in a row
 
+# [table]                     # optional extra columns of `vexp table`: means of per-sample counts
+# metrics = ["mean_tool_calls"]  # from `n_tool_calls` in predictions
+
 [checks]                      # thresholds for `vexp check` (WARN above these)
 max_unparsed_rate = 0.05
 max_truncated_rate = 0.02

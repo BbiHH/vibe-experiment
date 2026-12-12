@@ -96,8 +96,37 @@ splits (`validation`, `holdout`, `full`) are refused before the phase named by `
 `vexp runs [--bench B] [--model M] [--split S] [--protocol P]` — list runs with accuracy ± CI.
 
 ## `table`
-`vexp table [filters] [--by-stratum]` — Markdown results table: accuracy with 95% CI, scored / total,
-errors, unparsed; per-stratum rows with `--by-stratum`.
+`vexp table [filters] [--by-stratum] [--all] [--metrics M,...]` — Markdown results table: accuracy with
+95% CI, scored / total, errors, unparsed; per-stratum rows with `--by-stratum`. Of the runs with the
+same bench, protocol, model, split and manifest version only the last finished one is shown, with a
+count of the older ones; `--all` shows every run. `--metrics` (default `[table] metrics`) adds columns
+with the mean of a per-sample count that predictions carry: `n_tool_calls` is `mean_tool_calls`; a
+count named `n_<x>_correct` is shown as a rate in %. Reads the results index, updated first.
+
+## `index`
+`vexp index [--rebuild | --schema]` — bring `<storage>/results.sqlite` up to date with the run records
+and print what was read. The index is derived: run directories and `adopted.toml` stay the source of
+truth, and the file can be deleted at any time. Only runs whose files changed are read again;
+`--rebuild` reads all. `table` and `query` update it by themselves, so calling `index` is never
+required. Exit 1 when a run could not be read (named on stderr, the others are indexed).
+`--schema` prints tables and views: `runs`, `metrics`, `strata`, `predictions` (no response text: see
+`cases`), `adoptions`; views `latest` (superseded runs left out), `leaderboard`, `flips` (every ordered
+pair of current runs of a bench and split on their common samples: n, gained, lost, delta).
+
+## `query`
+`vexp query "<SELECT ...>" [--format md|csv|json] [-n ROWS]` — one read-only SQL query on the index
+(anything that writes is refused). Rates are fractions, as in `run.json`. `mcnemar(gained, lost)` gives
+the exact p of `vexp compare`. Examples:
+
+```bash
+vexp query "SELECT bench, protocol_b, n, gained, lost, delta, mcnemar(gained, lost) AS p FROM flips
+            WHERE model_a = 'base' AND model_b = 'base' AND protocol_a = 'direct' AND split = 'n256'"
+vexp query "SELECT p.sample_id, COUNT(*) AS wrong FROM predictions p JOIN latest r USING (run_id)
+            WHERE r.bench = 'mmlu-pro' AND p.correct = 0 GROUP BY p.sample_id ORDER BY wrong DESC" -n 20
+```
+
+Many comparisons at once find some small p by chance: use `flips` to look for candidates, then confirm
+the chosen one on `holdout`.
 
 ## `show`
 `vexp show <run>` — print a run's `run.json` (settings, identity hashes, metrics).

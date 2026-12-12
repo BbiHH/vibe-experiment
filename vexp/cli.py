@@ -6,6 +6,7 @@ Add `--on <site>` before the verb to run it in the workspace checkout on that si
 from __future__ import annotations
 
 import argparse
+import csv
 import datetime as dt
 import json
 import subprocess
@@ -13,7 +14,7 @@ import sys
 import time
 from pathlib import Path
 
-from . import __version__, analysis, benches, checks, config, confirm, jobqueue, ladder, manifests, manual, models, records, remote, runner, scaffold, stats
+from . import __version__, analysis, benches, checks, config, confirm, index, jobqueue, ladder, manifests, manual, models, records, remote, runner, scaffold, stats
 from .io import read_json
 from .registry import load_plugins
 
@@ -175,8 +176,8 @@ def cmd_run(a):
     return rc
 
 
-def _filter_runs(ws, a):
-    rs = analysis.all_runs(ws)
+def _filter_runs(ws, a, rs=None):
+    rs = analysis.all_runs(ws) if rs is None else rs
     for key in ("bench", "model", "split", "protocol"):
         v = getattr(a, key, None)
         if v:
@@ -196,7 +197,48 @@ def cmd_runs(a):
 
 def cmd_table(a):
     ws = _ws(a)
-    print(analysis.table(_filter_runs(ws, a), by_stratum=a.by_stratum))
+    with index.opened(ws) as (con, res):
+        rs = _filter_runs(ws, a, index.records(con))
+    _index_skipped(res)
+    means = _csv(a.metrics) if a.metrics is not None else list(ws.data.get("table", {}).get("metrics", []))
+    shown = rs if a.all else [r for r in rs if not r["_superseded"]]
+    print(analysis.table(shown, by_stratum=a.by_stratum, means=means))
+    if len(shown) < len(rs):
+        print(f"\n{len(rs) - len(shown)} older run(s) of the same bench / protocol / model / split not shown (--all shows them)")
+
+
+def _index_skipped(res):
+    for rid, why in res["skipped"]:
+        print(f"vexp: not indexed: {rid} ({why})", file=sys.stderr)
+
+
+def cmd_index(a):
+    ws = _ws(a)
+    if a.schema:
+        print(index.SCHEMA.strip())
+        return
+    with index.opened(ws, rebuild=a.rebuild) as (con, res):
+        n, old, preds = con.execute("SELECT COUNT(*), COALESCE(SUM(superseded), 0), (SELECT COUNT(*) FROM predictions) FROM runs").fetchone()
+    _index_skipped(res)
+    print(f"{index.path(ws)}: {n} runs ({old} superseded), {preds} predictions\n"
+          f"read {res['read']}, unchanged {res['unchanged']}, dropped {res['dropped']}, not indexed {len(res['skipped'])}")
+    return 1 if res["skipped"] else 0
+
+
+def cmd_query(a):
+    ws = _ws(a)
+    with index.opened(ws) as (con, res):
+        cols, rows = index.query(con, a.sql)
+    _index_skipped(res)
+    if a.format == "json":
+        print(json.dumps([dict(zip(cols, r)) for r in rows], ensure_ascii=False, indent=2))
+    elif a.format == "csv":
+        w = csv.writer(sys.stdout, lineterminator="\n")
+        w.writerows([cols, *rows])
+    else:
+        print(analysis.grid(cols, rows[:a.limit] if a.limit else rows))
+        if a.limit and len(rows) > a.limit:
+            print(f"\n({a.limit} of {len(rows)} rows; -n 0 shows all)")
 
 
 def cmd_show(a):
@@ -581,6 +623,16 @@ def parser() -> argparse.ArgumentParser:
             p.add_argument(f"--{k}")
         if name == "table":
             p.add_argument("--by-stratum", action="store_true")
+            p.add_argument("--all", action="store_true", help="also show superseded runs")
+            p.add_argument("--metrics", help="extra columns: means of per-sample counts, e.g. mean_tool_calls "
+                                             "(default [table] metrics)")
+    p = add("index", cmd_index, "update the results index (<storage>/results.sqlite) from the run records")
+    p.add_argument("--rebuild", action="store_true", help="read every run again")
+    p.add_argument("--schema", action="store_true", help="print tables, columns and views")
+    p = add("query", cmd_query, "run one read-only SQL query on the results index")
+    p.add_argument("sql")
+    p.add_argument("--format", choices=["md", "csv", "json"], default="md")
+    p.add_argument("-n", "--limit", type=int, default=100, help="rows shown as md (0: all)")
     p = add("show", cmd_show, "print one run's run.json")
     p.add_argument("run")
     p = add("cases", cmd_cases, "show wrong / unparsed / error / right samples of a run")
@@ -693,7 +745,7 @@ def parser() -> argparse.ArgumentParser:
     return ap
 
 
-VERBS = ["init", "doctor", "list", "freeze", "budgets", "run", "runs", "table", "show", "cases", "compare",
+VERBS = ["init", "doctor", "list", "freeze", "budgets", "run", "runs", "table", "index", "query", "show", "cases", "compare",
          "check", "log", "card", "new-bench", "new-model", "prepare", "preview", "manual", "adopt", "confirm", "gate", "rules", "skill", "wait", "fetch", "queue"]
 
 

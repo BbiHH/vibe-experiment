@@ -38,6 +38,7 @@ workspace's AGENTS.md (template: `vexp/templates/workspace/AGENTS.md`).
 - `vexp/registry.py` plugin decorators and loader
 - `vexp/runner.py` run, resume, metrics; `vexp/stats.py` CIs and McNemar
 - `vexp/analysis.py` runs, table, cases, compare; `vexp/checks.py` run and workspace checks
+- `vexp/index.py` derived sqlite index of the run records (`vexp index`, `vexp query`, source of `vexp table`)
 - `vexp/records.py` experiment cards and index; `vexp/hub.py` Hugging Face import (stdlib HTTP)
 - `vexp/confirm.py` researcher confirmations (fingerprints, modes, DECISIONS.md); `vexp/judge.py` LLM judge
 - `vexp/jobqueue.py` job queue store, daemon and control (`vexp queue`); `vexp/serving.py` serving groups, GPU split, in-flight slots

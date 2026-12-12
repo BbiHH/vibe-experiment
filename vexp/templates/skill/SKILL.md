@@ -140,6 +140,7 @@ vexp cases <run> wrong -n 10         # failures, truncated
 vexp table --bench <bench> --by-stratum
 vexp compare <a> <b> --show 10       # the flipped samples
 vexp check <run>                     # PASS / WARN / FAIL run checks
+vexp query "SELECT ... FROM flips"   # across many runs: read-only SQL (tables: `vexp index --schema`)
 ```
 
 Never cat `predictions.jsonl` or whole logs into context; never diff id lists by eye. A missing
