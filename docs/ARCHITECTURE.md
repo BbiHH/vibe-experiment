@@ -91,6 +91,10 @@ vexp run -b B -m M -s S [-p P] | --plan NAME [--dry-run]
   └─ run the registered checks → PASS / WARN / FAIL
 ```
 
+A model call may return `trace` (a JSON-serialisable dict: routes, tool calls, what it inspected): it is
+kept as `model_trace` in the prediction record, and copied along when the output is reused. It changes
+no score and no run id.
+
 Infrastructure errors (timeouts, server down) are recorded with status `error`, never scored, retried
 on the next run of the same command, and counted (`n_error`) in every table.
 

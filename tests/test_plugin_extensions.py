@@ -58,3 +58,17 @@ def test_identity_keys_join_the_identity_only_for_their_kind(ws_dir):
     assert m["_identity"] == stable_hash({k: m.get(k) for k in keys if k in m})
 
 
+def test_model_trace_is_kept_in_predictions_and_on_reuse(ws_dir):
+    ws = _setup(ws_dir)
+    assert cli.main(["run", "-b", "toy", "-m", "r", "-s", "smoke"]) in (0, 1)
+    recs = list(read_jsonl(ws.runs_dir / _rid(ws, "r") / "predictions.jsonl"))
+    assert recs and all(r["model_trace"]["p_trigger"] == 0.7 for r in recs)
+    assert cli.main(["run", "-b", "toy", "-m", "p", "-s", "smoke"]) in (0, 1)
+    assert all("model_trace" not in r for r in read_jsonl(ws.runs_dir / _rid(ws, "p") / "predictions.jsonl"))
+    # climbing to the next rung reuses the smoke outputs (same identity + same input): the trace comes along
+    assert cli.main(["run", "-b", "toy", "-m", "r", "-s", "quick"]) in (0, 1)
+    quick = list(read_jsonl(ws.runs_dir / runner.run_id_for(ws, "toy", "r", "quick", None)[0] / "predictions.jsonl"))
+    reused = [r for r in quick if r.get("reused_from")]
+    assert reused and all(r["model_trace"]["inspected"] is True for r in reused)
+
+

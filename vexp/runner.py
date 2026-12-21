@@ -242,7 +242,8 @@ def _run(ws, rid, out, bench, model, split, protocol, spec, mspec, jd, concurren
                 keep.append(row)
                 continue
             prev, src, how = hit
-            rec = {k: prev[k] for k in ("prompt_hash", "input_hash", "response", "finish_reason", "usage", "attempts")
+            rec = {k: prev[k] for k in ("prompt_hash", "input_hash", "response", "finish_reason", "usage", "model_trace",
+                                        "attempts")
                    if k in prev}
             rec.update({"sample_id": s["sample_id"], "stratum": row.get("stratum"),
                         "gold": s.get(answer_key), "latency_s": 0.0, "reused_from": src})
@@ -293,6 +294,8 @@ def _run(ws, rid, out, bench, model, split, protocol, spec, mspec, jd, concurren
         else:
             rec.update({"response": res.get("text", ""), "gold": s.get(answer_key),
                         "finish_reason": res.get("finish_reason"), "usage": res.get("usage", {})})
+            if isinstance(res.get("trace"), dict):  # the model's own record of how it answered (routes, tools)
+                rec["model_trace"] = res["trace"]
             try:
                 rec.update({**scorer(res.get("text", ""), s, spec), "status": "ok"})
             except Exception as e:  # scoring failed (judge down): output kept, re-scored on resume
