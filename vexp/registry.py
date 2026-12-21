@@ -22,6 +22,7 @@ MODEL_KINDS: dict = {}
 PREPARERS: dict = {}
 PRE_JOB: dict = {}
 SERVING: dict = {}
+MODEL_IDENTITY: dict = {}   # model kind -> extra spec keys that change outputs (part of the model identity)
 _loaded: set = set()
 
 
@@ -44,7 +45,18 @@ def _reg(table: dict, kind: str):
 
 register_scorer = _reg(SCORERS, "scorer")
 register_protocol = _reg(PROTOCOLS, "protocol")
-register_model_kind = _reg(MODEL_KINDS, "model kind")
+_register_model_kind = _reg(MODEL_KINDS, "model kind")
+
+
+
+def register_model_kind(name: str, identity_keys: tuple | list = ()):
+    """`identity_keys`: spec keys of this kind that change outputs. Each one present in a spec joins the
+    model identity (and so the run id); absent keys change nothing, so a kind without them keeps its ids."""
+    def deco(fn):
+        _register_model_kind(name)(fn)
+        MODEL_IDENTITY[name] = tuple(identity_keys)
+        return fn
+    return deco
 register_prepare = _reg(PREPARERS, "prepare step")  # fn(ws, spec, args) -> {"rows": n, "files": [...], ...}
 register_serving = _reg(SERVING, "serving backend")  # fn(ws) -> object with up / ready / down (serving.py)
 def register_builtin_serving(name: str):

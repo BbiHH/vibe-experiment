@@ -103,6 +103,11 @@ def hf_local(spec):
     return lambda prompt, extra: {"text": pipe(prompt, max_new_tokens=spec.get("max_tokens", 512))}
 ```
 
+A kind whose own spec keys change outputs names them: `@register_model_kind("routed",
+identity_keys=("threshold", "mode"))`. Each of those keys that a spec sets joins the model identity, so
+changing it gives a new run id (and needs `vexp confirm` again); a spec that sets none, and every kind
+registered without `identity_keys`, keeps its run ids.
+
 ## Scorers
 
 A scorer returns `{"parsed", "parse_status", "correct"}`. It never guesses: no extractable answer means

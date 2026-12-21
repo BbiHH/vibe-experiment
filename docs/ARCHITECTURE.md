@@ -100,7 +100,7 @@ on the next run of the same command, and counted (`n_error`) in every table.
 |---|---|---|
 | `@register_scorer(name)` | `(response, sample, bench_spec) -> {parsed, parse_status, correct}` | official parsers, judges |
 | `@register_protocol(name)` | `(sample, prompt, protocol_spec) -> (prompt, extra_inputs)` | input conditions: crops, masks, hints, image lists |
-| `@register_model_kind(name)` | `(model_spec) -> callable(prompt, extra) -> {text, ...}` | local checkpoints, agent harnesses, tool loops |
+| `@register_model_kind(name, identity_keys=())` | `(model_spec) -> callable(prompt, extra) -> {text, ...}` | local checkpoints, agent harnesses, tool loops; `identity_keys`: the kind's output-changing spec keys (join the model identity when set) |
 | `@register_prepare(name)` | `(ws, bench_spec, args) -> dict` | raw data (any format) → the JSONL a bench reads (`vexp prepare`) |
 
 Serving (`@register_serving`, `[queue] serving`) has one built-in backend, `vllm` (`vexp/vllm_serving.py`).

@@ -30,7 +30,7 @@ import urllib.request
 
 from .config import ConfigError, Workspace
 from .io import stable_hash
-from .registry import MODEL_KINDS, register_model_kind
+from .registry import MODEL_IDENTITY, MODEL_KINDS, register_model_kind
 from .scorers import _gold_letter
 
 # settings that change outputs; transport settings (timeouts, concurrency) are left out on purpose
@@ -68,7 +68,8 @@ def load_spec(ws: Workspace, name: str) -> dict:
     for k in spec:
         if k.lower() in ("api_key", "token", "password", "secret"):
             raise ConfigError(f"models/{name}.toml: `{k}` looks like a credential; use api_key_env = \"VAR_NAME\"")
-    spec["_identity"] = stable_hash({k: spec.get(k) for k in IDENTITY_KEYS if k in spec})
+    keys = IDENTITY_KEYS + tuple(k for k in MODEL_IDENTITY.get(spec["kind"], ()) if k not in IDENTITY_KEYS)
+    spec["_identity"] = stable_hash({k: spec.get(k) for k in keys if k in spec})  # kind keys: only when set
     return spec
 
 
