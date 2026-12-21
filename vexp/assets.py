@@ -219,7 +219,7 @@ def add(ws, repo: str, kind: str, revision: str | None = None, name: str | None 
     total = sum(f.get("size") or 0 for f in files)
     if name in reg[f"{kind}s"] or dst.exists():
         e = reg[f"{kind}s"].get(name, {})
-        if e.get("revision") == sha:
+        if (e.get("revision") or e.get("hf_commit")) == sha:
             log(f"[vexp] {kind}s/{name}: already registered at {sha[:8]}, nothing to do")
             return {"name": name, "status": "exists", **e}
         raise ConfigError(f"{kind}s/{name} already exists in {root} (add-only): pick another --name")
@@ -300,5 +300,5 @@ def check(ws, full: bool = False) -> list[tuple[str, str, str]]:
                 if bad:
                     out.append(("FAIL", key, f"{len(bad)} file(s) changed, e.g. {bad[0]}"))
                     continue
-            out.append(("PASS", key, f"{len(want)} files{', sha256 ok' if full else ''}, rev {str(e.get('revision', '?'))[:8]}"))
+            out.append(("PASS", key, f"{len(want)} files{', sha256 ok' if full else ''}, rev {str(e.get('revision') or e.get('hf_commit') or '?')[:8]}"))
     return out

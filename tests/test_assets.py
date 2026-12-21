@@ -202,3 +202,11 @@ def test_wrong_revision_is_refused(ws, monkeypatch):
 def test_assets_runs_on_a_site():
     from vexp import remote
     assert "assets" in remote.REMOTE_VERBS
+
+
+def test_detach_session_name_has_no_slash(ws_dir):
+    from vexp import remote
+    p = ws_dir / "vexp.toml"
+    p.write_text(p.read_text() + '\n[sites.gpu]\nhost = "my-gpu-box"\nworkspace = "/abs/ws"\nstorage = "/abs/storage"\n')
+    cmd = remote.build(config.load(), "gpu", ["assets", "add", "--hf", "org/Data", "--kind", "dataset"], detach=True)[-1]
+    assert "vexp-assets-add" in cmd and "org/Data.log" not in cmd and "/logs/vexp-assets-add" in cmd

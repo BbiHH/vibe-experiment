@@ -40,7 +40,7 @@ def build(ws: Workspace, site: str, argv: list[str], detach: bool = False, cli_c
         cli_cmd = shlex.quote(s.vexp)
     inner = f"VEXP_SITE={shlex.quote(site)} {cli_cmd} " + " ".join(shlex.quote(a) for a in argv)
     if detach:
-        sess = "vexp-" + "-".join(a for a in argv[:4] if not a.startswith("-"))[:40].replace(".", "_").replace(":", "_")
+        sess = "vexp-" + "-".join(a for a in argv[:4] if not a.startswith("-"))[:40].replace(".", "_").replace(":", "_").replace("/", "_")
         log = f"{s.storage}/logs/{sess}.log"
         inner = (f"mkdir -p {shlex.quote(str(s.storage))}/logs && tmux new-session -d -s {shlex.quote(sess)} "
                  + shlex.quote(f"{inner} 2>&1 | tee -a {shlex.quote(log)}")
