@@ -140,7 +140,7 @@ def test_add_only(ws, monkeypatch):
     reg = json.loads((shared / "ASSETS.json").read_text())
     reg["datasets"]["D"]["revision"] = "d" * 40
     (shared / "ASSETS.json").write_text(json.dumps(reg))
-    with pytest.raises(ConfigError, match="add-only"):
+    with pytest.raises(ConfigError, match="never change"):
         assets.add(w, "org/Data", "dataset", name="D", log=lambda *_: None)
 
 
