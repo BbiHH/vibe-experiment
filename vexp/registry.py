@@ -23,6 +23,7 @@ PREPARERS: dict = {}
 PRE_JOB: dict = {}
 SERVING: dict = {}
 MODEL_IDENTITY: dict = {}   # model kind -> extra spec keys that change outputs (part of the model identity)
+JUDGE_SCORERS: set = set()  # scorers that call a judge model (`vexp preview` skips their self-check)
 _loaded: set = set()
 
 
@@ -43,10 +44,18 @@ def _reg(table: dict, kind: str):
     return outer
 
 
-register_scorer = _reg(SCORERS, "scorer")
+_register_scorer = _reg(SCORERS, "scorer")
 register_protocol = _reg(PROTOCOLS, "protocol")
 _register_model_kind = _reg(MODEL_KINDS, "model kind")
 
+
+def register_scorer(name: str, uses_judge: bool = False):
+    """`uses_judge=True`: the scorer calls a judge model, so `vexp preview` does not run it on gold answers."""
+    def deco(fn):
+        _register_scorer(name)(fn)
+        (JUDGE_SCORERS.add if uses_judge else JUDGE_SCORERS.discard)(name)
+        return fn
+    return deco
 
 
 def register_model_kind(name: str, identity_keys: tuple | list = ()):

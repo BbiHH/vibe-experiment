@@ -14,7 +14,7 @@ from pathlib import Path
 from . import benches, manifests
 from .config import ConfigError, Workspace
 from .io import read_json
-from .registry import SCORERS
+from .registry import JUDGE_SCORERS, SCORERS
 from .scorers import _gold_letter
 
 BEGIN, END = "<!-- vexp:manual generated -->", "<!-- /vexp:manual -->"
@@ -55,8 +55,9 @@ def preview(ws: Workspace, bench: str, protocol: str | None = None, n: int = 3, 
             shown.append({"sample_id": s["sample_id"], "prompt": prompt, "images": len(extra.get("images", [])),
                           "system": extra.get("system"), "gold": s.get(spec.get("answer_key", "answer"))})
     scorer = SCORERS[spec["scorer"]]
-    if spec["scorer"] == "llm_judge":
-        self_check = {"level": "SKIP", "message": "llm_judge: the judge is not called by preview; read a smoke run's verdicts"}
+    if spec["scorer"] in JUDGE_SCORERS:
+        self_check = {"level": "SKIP", "message": f"{spec['scorer']}: the judge is not called by preview; "
+                                                  "read a smoke run's verdicts"}
     else:
         rejected, crashed = [], []
         for s in samples[:check]:

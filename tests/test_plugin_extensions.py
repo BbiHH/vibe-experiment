@@ -6,10 +6,11 @@ from vexp import cli, config, manual, models, runner
 from vexp.io import read_jsonl, stable_hash
 
 PLUGIN = '''
-from vexp import register_model_kind
-from vexp.registry import MODEL_KINDS
+from vexp import register_model_kind, register_scorer
+from vexp.registry import MODEL_KINDS, SCORERS
 for k in ("routed", "plain_kind"):
     MODEL_KINDS.pop(k, None)
+SCORERS.pop("my_judge", None)
 
 
 @register_model_kind("routed", identity_keys=("threshold", "mode"))
@@ -23,6 +24,10 @@ def routed(spec):
 def plain(spec):
     return lambda prompt, extra: {"text": "Answer: A", "trace": "not a dict: dropped"}
 
+
+@register_scorer("my_judge", uses_judge=True)
+def my_judge(response, sample, spec):
+    raise RuntimeError("would call a judge")
 '''
 
 
@@ -72,3 +77,13 @@ def test_model_trace_is_kept_in_predictions_and_on_reuse(ws_dir):
     assert reused and all(r["model_trace"]["inspected"] is True for r in reused)
 
 
+def test_judge_scorer_self_check_is_skipped(ws_dir):
+    ws = _setup(ws_dir)
+    spec = (ws_dir / "benches/toy.toml").read_text()
+    import re
+    (ws_dir / "benches/toy.toml").write_text(re.sub(r'(?m)^scorer = .*$', 'scorer = "my_judge"', spec, count=1))
+    p = manual.preview(config.load(), "toy", n=1)
+    assert p["scorer_check"]["level"] == "SKIP" and "my_judge" in p["scorer_check"]["message"]
+    from vexp.registry import JUDGE_SCORERS
+    assert "llm_judge" in JUDGE_SCORERS
+    json.dumps(p["scorer_check"])

@@ -117,7 +117,7 @@ class _Fields(dict):
         raise ConfigError(f"[judge] prompt uses {{{key}}} but the sample has no field {key!r}")
 
 
-@register_scorer("llm_judge")
+@register_scorer("llm_judge", uses_judge=True)
 def llm_judge(response: str, sample: dict, spec: dict) -> dict:
     jd = spec.get("_judge")
     if not jd:
