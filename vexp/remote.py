@@ -17,7 +17,7 @@ from pathlib import Path
 
 from .config import ConfigError, Site, Workspace
 
-REMOTE_VERBS = {"run", "adopt", "freeze", "runs", "table", "index", "query", "cases", "compare", "check", "doctor", "budgets", "show",
+REMOTE_VERBS = {"run", "assets", "adopt", "freeze", "runs", "table", "index", "query", "cases", "compare", "check", "doctor", "budgets", "show",
                 "list", "log", "wait", "prepare", "preview", "manual", "queue"}  # not confirm / gate: decisions are made locally
 SSH_BASE = ["ssh", "-o", "BatchMode=yes", "-o", "ClearAllForwardings=yes"]
 

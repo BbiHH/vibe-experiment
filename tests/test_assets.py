@@ -197,3 +197,8 @@ def test_wrong_revision_is_refused(ws, monkeypatch):
     _hub(monkeypatch)
     with pytest.raises(ConfigError):
         assets.add(w, "org/Data", "dataset", revision="nope", log=lambda *_: None)
+
+
+def test_assets_runs_on_a_site():
+    from vexp import remote
+    assert "assets" in remote.REMOTE_VERBS
