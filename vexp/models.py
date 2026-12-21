@@ -20,6 +20,7 @@ at least {"text": ...}.
 from __future__ import annotations
 
 import hashlib
+import itertools
 import json
 import os
 import time
@@ -99,7 +100,9 @@ def _mock(spec: dict):
 @register_model_kind("openai")
 def _openai(spec: dict):
     served = json.loads(os.environ.get("VEXP_SERVE_ENDPOINTS") or "{}")  # set by the queue daemon for its service
-    base = (served.get(spec.get("name")) or spec.get("base_url", "http://localhost:8000/v1")).rstrip("/")
+    got = served.get(spec.get("name")) or spec.get("base_url", "http://localhost:8000/v1")
+    bases = [u.rstrip("/") for u in (got if isinstance(got, list) else [got])]  # replicas: round robin
+    turn = itertools.count()
     key = os.environ.get(spec["api_key_env"], "") if spec.get("api_key_env") else "EMPTY"
     timeout = float(spec.get("timeout_s", 600))
 
@@ -117,6 +120,7 @@ def _openai(spec: dict):
         for k in ("top_p", "seed"):
             if k in spec:
                 body[k] = spec[k]
+        base = bases[next(turn) % len(bases)]
         req = urllib.request.Request(f"{base}/chat/completions", data=json.dumps(body).encode(),
                                      headers={"Content-Type": "application/json", "Authorization": f"Bearer {key}"})
         t0 = time.time()

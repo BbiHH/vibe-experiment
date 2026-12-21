@@ -527,6 +527,19 @@ def cmd_wait(a):
 def cmd_queue(a):
     ws = _ws(a)
     act = a.action
+    if act == "add" and a.script:
+        if a.bench or a.model or a.plan or a.split or a.protocol or a.concurrency:
+            raise config.ConfigError("queue add --script takes no -b / -m / -s / -p / --plan / -j: "
+                                     "a script job runs the script, not `vexp run`")
+        jid, msg = jobqueue.add_script(ws, a.script, a.script_args, a.priority, a.gpus, a.note)
+        print(f"{'added ' + jid if jid != '-' else 'kept  -':<12} {msg}")
+        st = jobqueue.Store(ws).read()
+        print(f"daemon: {jobqueue.daemon_status(st)['text']}")
+        if not jobqueue.daemon_status(st)["alive"]:
+            print("WARN  no daemon is running on this site: start one with `vexp queue start`")
+        return 0
+    if act == "add" and a.script_args:
+        raise config.ConfigError(f"queue add: unexpected arguments {a.script_args} (script arguments need --script)")
     if act == "add":
         _apply_plan(ws, a)
         a.split = a.split or "quick"
@@ -727,7 +740,8 @@ def parser() -> argparse.ArgumentParser:
     p = add("queue", cmd_queue, "job queue on a site: add / ls / show / skip / cancel / requeue / edit jobs; "
                                 "pause / resume / start / stop the daemon that runs them")
     qs = p.add_subparsers(dest="action", required=True)
-    q = qs.add_parser("add", help="one job per bench x protocol x model x split (same confirmation gate as run)")
+    q = qs.add_parser("add", help="one job per bench x protocol x model x split (same confirmation gate as run), "
+                                     "or one script job (--script PATH -- ARGS)")
     q.add_argument("-b", "--bench")
     q.add_argument("-m", "--model")
     q.add_argument("-s", "--split", help="default quick")
@@ -735,8 +749,12 @@ def parser() -> argparse.ArgumentParser:
     q.add_argument("--plan", help="take bench / model / protocol / split from [plans.NAME]")
     q.add_argument("--priority", type=int, default=0, help="higher runs first; ties run in the order added")
     q.add_argument("-j", "--concurrency", type=int, help="passed to `vexp run -j`")
-    q.add_argument("--gpus", type=int, default=0, help="GPUs this job holds (counted against the site's gpu_limit)")
+    q.add_argument("--gpus", type=int, default=0, help="GPUs this job holds (counted against the site's gpu_limit); "
+                                                       "a script job gets that many idle GPUs as CUDA_VISIBLE_DEVICES")
     q.add_argument("--note")
+    q.add_argument("--script", help="a script job: run this git-tracked, committed script of the workspace instead "
+                                    "of `vexp run` (arguments after --)")
+    q.add_argument("script_args", nargs="*", metavar="-- ARGS", help="script job: arguments, passed without a shell")
     q = qs.add_parser("ls", help="jobs with state, progress, errors, elapsed, ETA")
     q.add_argument("--all", action="store_true", help="include every finished job")
     q = qs.add_parser("show", help="one job: details, events, log tail")

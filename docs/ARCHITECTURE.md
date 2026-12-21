@@ -103,6 +103,10 @@ on the next run of the same command, and counted (`n_error`) in every table.
 | `@register_model_kind(name)` | `(model_spec) -> callable(prompt, extra) -> {text, ...}` | local checkpoints, agent harnesses, tool loops |
 | `@register_prepare(name)` | `(ws, bench_spec, args) -> dict` | raw data (any format) → the JSONL a bench reads (`vexp prepare`) |
 
+Serving (`@register_serving`, `[queue] serving`) has one built-in backend, `vllm` (`vexp/vllm_serving.py`).
+The queue also runs **script jobs** (`vexp queue add --script`): git-tracked workspace scripts such as
+training or checkpoint merging, given `CUDA_VISIBLE_DEVICES` within the site's `gpu_limit`.
+
 Plugins are the workspace's own code. Keep unpublished methods there; the framework never needs to
 know them.
 

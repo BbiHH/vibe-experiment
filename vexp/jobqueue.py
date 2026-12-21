@@ -24,9 +24,17 @@ Concurrency: `[queue] max_jobs` (default 1) jobs at once. A job may declare `gpu
 jobs whose pre-job hook starts something on GPUs); the running jobs' `gpus` never exceed the site's
 `gpu_limit`. The queue never signals a process it did not start.
 
+Script jobs (`kind = "script"`, `vexp queue add --script PATH -- ARGS`): a git-tracked, unmodified
+script of the workspace run as `PATH ARGS...` (no shell) in the workspace, with `CUDA_VISIBLE_DEVICES`
+set to `gpus` idle GPU ids the daemon picks within `gpu_limit` (never GPUs a service or another job
+holds). Exit 0 is `done`, anything else `failed`; the same retries, cancel, requeue, logs and events
+as evaluation jobs. Each try (and `requeue`) runs the same command: the script resumes its own work.
+The job records the script path, the workspace commit and the script's blob id at `add`; a script
+changed since then is refused at launch.
+
 Hook: `[queue] pre_job = ["name", ...]` calls functions registered with `@register_pre_job("name")`,
 `fn(ws, job) -> None`, before each job; raising fails the job with the message. This is where a
-workspace ensures its model endpoint is up (vexp does not serve models yet).
+workspace ensures its model endpoint is up when no serving backend runs it. Script jobs skip the hooks.
 """
 from __future__ import annotations
 
@@ -136,8 +144,21 @@ def _ordered(st: dict) -> list[dict]:
     return sorted(st["jobs"].values(), key=lambda j: j["seq"])
 
 
+def is_script(j: dict) -> bool:
+    return j.get("kind") == "script"
+
+
 def _key(j: dict) -> tuple:
+    if is_script(j):
+        return "script", j["script"], tuple(j["args"])
     return j["bench"], j["protocol"], j["model"], j["split"]
+
+
+def label(j: dict) -> str:
+    """What a job runs, in one line: its run id, or the script command."""
+    if is_script(j):
+        return f"script {shlex.join([j['script'], *j['args']])} @ {(j.get('commit') or '?')[:10]}"
+    return j["run_id"]
 
 
 def queue_settings(ws: Workspace) -> dict:
@@ -205,6 +226,78 @@ def add(ws: Workspace, combos: list[tuple[str, str, str, str]], priority: int = 
     return out
 
 
+def _git(ws: Workspace, *args: str) -> subprocess.CompletedProcess:
+    try:
+        return subprocess.run(["git", "-C", str(ws.root), *args], capture_output=True, text=True)
+    except FileNotFoundError:
+        raise ConfigError("git is not installed: script jobs run only git-tracked scripts") from None
+
+
+def script_check(ws: Workspace, script: str) -> dict:
+    """A script job's script: inside the workspace, tracked by git, unmodified. -> {script, commit, blob, argv0}"""
+    root = ws.root.resolve()
+    p = (root / os.path.expanduser(script)).resolve()
+    try:
+        rel = p.relative_to(root).as_posix()
+    except ValueError:
+        raise ConfigError(f"--script {script}: not inside the workspace {root}") from None
+    if not p.is_file():
+        raise ConfigError(f"--script {script}: no such file in the workspace")
+    if _git(ws, "ls-files", "--error-unmatch", "--", rel).returncode:
+        raise ConfigError(f"--script {rel} is not tracked by git: commit it first (a queued script must be "
+                          "reproducible from the workspace's history)")
+    dirty = _git(ws, "status", "--porcelain", "--", rel).stdout.strip()
+    if dirty:
+        raise ConfigError(f"--script {rel} has uncommitted changes ({dirty.split()[0]}): commit them first")
+    commit = _git(ws, "rev-parse", "HEAD").stdout.strip()
+    blob = _git(ws, "rev-parse", f"HEAD:./{rel}").stdout.strip()
+    if os.access(p, os.X_OK):
+        argv0 = [str(p)]
+    elif p.suffix == ".sh":
+        argv0 = ["bash", str(p)]
+    elif p.suffix == ".py":
+        argv0 = [sys.executable, str(p)]
+    else:
+        raise ConfigError(f"--script {rel}: not executable and not .sh / .py: `chmod +x` it (with a #! line) "
+                          "and commit that")
+    return {"script": rel, "commit": commit, "blob": blob, "argv0": argv0}
+
+
+def check_args(args: list[str]) -> list[str]:
+    """Script arguments go to the process as they are (never through a shell); one line each."""
+    out = []
+    for a in args:
+        if not isinstance(a, str) or any(c in a for c in "\0\n\r"):
+            raise ConfigError(f"script argument {a!r}: arguments must be single-line strings")
+        out.append(a)
+    return out
+
+
+def add_script(ws: Workspace, script: str, args: list[str], priority: int = 0, gpus: int = 0,
+               note: str | None = None) -> tuple[str, str]:
+    """Enqueue one script job. Returns (job id or '-', message)."""
+    limit = ws.site.gpu_limit
+    if gpus < 0 or (limit is not None and gpus > limit):
+        raise ConfigError(f"--gpus {gpus}: site {ws.site.name} allows at most {limit} GPU(s) (gpu_limit)")
+    info = script_check(ws, script)
+    args = check_args(list(args))
+    store = Store(ws)
+    with store.edit() as st:
+        key = ("script", info["script"], tuple(args))
+        same = [j["id"] for j in st["jobs"].values() if j["state"] in ("queued", "running") and _key(j) == key]
+        if same:
+            return "-", f"already in the queue as {same[0]}: {shlex.join([info['script'], *args])}"
+        jid = f"j{st['next_id']}"
+        st["next_id"] += 1
+        j = {"id": jid, "seq": int(jid[1:]), "kind": "script", "script": info["script"], "args": args,
+             "commit": info["commit"], "blob": info["blob"], "run_id": None, "n_total": 0, "priority": priority,
+             "gpus": gpus, "state": "queued", "added": now(), "attempts": 0, **({"note": note} if note else {})}
+        st["jobs"][jid] = j
+        store.event("added", jid, kind="script", script=info["script"], args=args, commit=info["commit"],
+                    blob=info["blob"], gpus=gpus, priority=priority)
+    return jid, label(j)
+
+
 def skip(ws: Workspace, ref: str, note: str | None = None) -> str:
     store = Store(ws)
     with store.edit() as st:
@@ -232,8 +325,10 @@ def cancel(ws: Workspace, ref: str, note: str | None = None) -> str:
             j["note"] = note
         store.event("cancel_requested", j["id"], **({"note": note} if note else {}))
     alive = daemon_status(st)["alive"]
-    return (f"{j['id']} cancel requested; the daemon stops only this job within a few seconds, finished "
-            f"samples are kept (`vexp queue requeue {j['id']}` resumes it)"
+    kept = ("the script's process group gets SIGTERM, SIGKILL after "
+            f"{int(KILL_GRACE_S)}s" if is_script(j) else "finished samples are kept")
+    return (f"{j['id']} cancel requested; the daemon stops only this job within a few seconds, {kept} "
+            f"(`vexp queue requeue {j['id']}` runs it again)"
             + ("" if alive else ". WARN: no live daemon: the request waits until one runs"))
 
 
@@ -247,10 +342,12 @@ def requeue(ws: Workspace, ref: str) -> str:
                  and o["state"] in ("queued", "running")]
         if clash:
             raise ConfigError(f"the same run is already {clash[0]} in the queue")
-        for k in ("finished", "cancel_requested", "error", "pid", "host", "result", "retry", "retry_after"):
+        for k in ("finished", "cancel_requested", "error", "pid", "host", "result", "retry", "retry_after", "devices"):
             j.pop(k, None)
         j.update(state="queued", tries=0)  # a manual requeue gets max_attempts fresh tries
         store.event("requeued", j["id"])
+    if is_script(j):
+        return f"{j['id']} queued again; it re-runs {label(j)} (the script resumes its own work)"
     return f"{j['id']} queued again; it resumes {j['run_id']} (finished samples are kept)"
 
 
@@ -372,6 +469,16 @@ def ls(ws: Workspace, show_all: bool = False) -> str:
         elif j["state"] in ("skipped", "cancelled") and j.get("note"):
             result = j["note"][:60]
         state = j["state"] + (" (cancelling)" if j.get("cancel_requested") and j["state"] == "running" else "")
+        if is_script(j):
+            what = "script " + shlex.join([j["script"], *j["args"]])
+            what = (what[:57] + "...") if len(what) > 60 else what
+            if j.get("devices") is not None and j["state"] == "running":
+                what += f" (GPUs {','.join(map(str, j['devices'])) or 'none'})"
+            if j["state"] == "done":
+                result = "exit 0"
+            lines.append(f"| {j['id']} | {state} | {j['priority']} | {order.get(j['id'], '')} | {what} | - | - | "
+                         f"{_dur(pr['elapsed'])} | - | {result.strip()} |")
+            continue
         lines.append(f"| {j['id']} | {state} | {j['priority']} | {order.get(j['id'], '')} | "
                      f"{j['bench']} / {j['protocol']} / {j['model']} / {j['split']} | {pr['done']}/{pr['n']} | "
                      f"{pr['errors']} | {_dur(pr['elapsed'])} | {_dur(pr['eta'])} | {result.strip()} |")
@@ -395,11 +502,19 @@ def show(ws: Workspace, ref: str, lines: int = 20) -> str:
     st = store.read()
     j = job_of(st, ref)
     pr = progress(ws, j)
-    out = [f"{j['id']}  {j['state']}" + ("  (cancel requested)" if j.get("cancel_requested") else ""),
-           f"  run       {j['run_id']}",
-           f"  combo     bench {j['bench']}, protocol {j['protocol']}, model {j['model']}, split {j['split']}",
-           f"  priority  {j['priority']}   gpus {j.get('gpus', 0)}   concurrency {j.get('concurrency') or 'default'}",
-           f"  progress  {pr['done']}/{pr['n']} samples, {pr['errors']} error(s), elapsed {_dur(pr['elapsed'])}, ETA {_dur(pr['eta'])}",
+    head = [f"{j['id']}  {j['state']}" + ("  (cancel requested)" if j.get("cancel_requested") else "")]
+    if is_script(j):
+        head += [f"  script    {j['script']}  (commit {j.get('commit')}, blob {(j.get('blob') or '?')[:12]})",
+                 f"  args      {shlex.join(j['args']) or '(none)'}",
+                 f"  priority  {j['priority']}   gpus {j.get('gpus', 0)}"
+                 + (f"   CUDA_VISIBLE_DEVICES {','.join(map(str, j['devices']))}" if j.get("devices") else ""),
+                 f"  elapsed   {_dur(pr['elapsed'])}"]
+    else:
+        head += [f"  run       {j['run_id']}",
+                 f"  combo     bench {j['bench']}, protocol {j['protocol']}, model {j['model']}, split {j['split']}",
+                 f"  priority  {j['priority']}   gpus {j.get('gpus', 0)}   concurrency {j.get('concurrency') or 'default'}",
+                 f"  progress  {pr['done']}/{pr['n']} samples, {pr['errors']} error(s), elapsed {_dur(pr['elapsed'])}, ETA {_dur(pr['eta'])}"]
+    out = head + [
            f"  times     added {j.get('added')}  started {j.get('started', '-')}  finished {j.get('finished', '-')}",
            f"  attempts  {j.get('attempts', 0)} started, {j.get('tries', 0)} tried since added / requeued"
            + (f", next try after {j['retry_after']}" if j.get("retry") and j["state"] == "queued" else "")
@@ -440,8 +555,11 @@ def runlog_entry(ws: Workspace, title: str | None, who: str, commit: str, append
         j = st["jobs"][jid]
         pr = progress(ws, j)
         res = j.get("result") or {}
-        base = f"- {jid} {j['state']} `{j['run_id']}`"
-        if j["state"] == "done":
+        base = f"- {jid} {j['state']} `{label(j)}`"
+        if is_script(j):
+            lines.append(base + (f": {(j.get('error') or '')[:200]}" if j["state"] == "failed" else
+                                 f" ({_dur(pr['elapsed'])})" + (f": {j['note']}" if j.get("note") else "")))
+        elif j["state"] == "done":
             acc = res.get("accuracy")
             lines.append(f"{base}: acc {('%.3f' % acc) if isinstance(acc, (int, float)) else 'n/a'} "
                          f"({res.get('n_scored', '?')}/{res.get('n_total', '?')}), errors {res.get('n_error', 0)}, "
@@ -520,6 +638,7 @@ class Daemon:
             for j in st["jobs"].values():  # jobs a dead daemon left running go back to the queue
                 if j["state"] == "running":
                     j.pop("pid", None)
+                    j.pop("devices", None)
                     if j.pop("cancel_requested", None):  # the cancel asked for while no daemon ran
                         j.update(state="cancelled", finished=now())
                         self.store.event("cancelled", j["id"], reason="cancel requested while the daemon was gone")
@@ -540,7 +659,7 @@ class Daemon:
     # -- serving groups
     def _group(self, j: dict) -> dict | None:
         """The job's serving group (None: no backend, or the model is not served by the queue)."""
-        if not self.backend:
+        if not self.backend or is_script(j):
             return None
         if j["model"] not in self._gcache:
             try:
@@ -605,7 +724,7 @@ class Daemon:
                     self._failed(st, j, error)
 
     def _idle_gpus(self) -> list[int] | None:
-        fn = getattr(self.backend, "idle_gpus", None)
+        fn = getattr(self.backend, "idle_gpus", None) if self.backend else None
         return fn() if fn else serving.nvidia_idle_gpus()
 
     def _services(self, st: dict, starting_allowed: bool) -> None:
@@ -664,14 +783,21 @@ class Daemon:
         for k, a in active.items():
             a["incumbent"] = k in self.services and self.services[k]["state"] != "draining"
         held = [g for v in self.services.values() for g in v["gpus"]]
-        free = [g for g in idle if g not in held]
+        on_jobs = {int(g) for j in st["jobs"].values() if j["state"] == "running" for g in j.get("devices") or []}
+        free = [g for g in idle if g not in held and int(g) not in on_jobs]
         job_gpus = sum(j.get("gpus", 0) for j in st["jobs"].values() if j["state"] == "running")
+        t = time.time()
+        waiting = [j for j in st["jobs"].values() if is_script(j) and j.get("gpus", 0) > 0 and eligible(j, t)]
+
+        def reserve(prio):  # a new service leaves the GPUs of waiting script jobs of equal or higher priority
+            return sum(j["gpus"] for j in waiting if j["priority"] >= prio)
         limit = self.ws.site.gpu_limit if self.ws.site.gpu_limit is not None else len(held) + len(free)
         room = limit - job_gpus - len(held)
         want = serving.targets(list(active.values()), min(limit - job_gpus, len(held) + len(free)))
         starving = None  # the highest priority among groups that should hold GPUs but got none
         for a in sorted(todo, key=lambda a: (-a["priority"], a["seq"])):
-            n = min(want[a["key"]], len(free), room)
+            r = reserve(a["priority"])
+            n = min(want[a["key"]], len(free) - r, room - r)
             if n < 1:
                 if want[a["key"]] > 0 and (starving is None or a["priority"] > starving):
                     starving = a["priority"]
@@ -738,6 +864,8 @@ class Daemon:
 
     def _wrote_result(self, j: dict) -> bool:
         """Did this attempt finish its run (run.json written after the job started)?"""
+        if is_script(j):
+            return False
         p = self.ws.runs_dir / j["run_id"] / "run.json"
         try:
             return (_t(read_json(p).get("finished")) or 0) >= (_t(j.get("started")) or 0)
@@ -773,18 +901,21 @@ class Daemon:
                     j["state"] = "done"
                     for k in ("retry", "retry_after", "error"):
                         j.pop(k, None)
-                    j["result"] = self._result(j, rc)
+                    j["result"] = {"rc": rc} if is_script(j) else self._result(j, rc)
                     self.store.event("done", jid, **{k: v for k, v in j["result"].items() if k != "n_total"})
                     self._succeeded(st)
-                    self._emit(f"{jid} done ({j['run_id']})")
+                    self._emit(f"{jid} done ({label(j)})")
                 else:
                     last = [ln for ln in tail(self.store.log_path(jid), 3) if ln.strip()]
-                    self._failed(st, j, f"vexp run exited {rc}: " + (last[-1].strip() if last else "")[-300:], rc=rc)
+                    what = "script" if is_script(j) else "vexp run"
+                    self._failed(st, j, f"{what} exited {rc}: " + (last[-1].strip() if last else "")[-300:], rc=rc)
 
     def _launch(self, jid: str) -> None:
         with self.store.edit() as st:
             st["jobs"][jid]["tries"] = st["jobs"][jid].get("tries", 0) + 1  # hook failures count as tries
             j = dict(st["jobs"][jid])
+        if is_script(j):
+            return self._launch_script(j)
         try:
             for name in self.cfg["pre_job"]:
                 if name not in PRE_JOB:
@@ -801,15 +932,11 @@ class Daemon:
         threads = j.get("concurrency") or (svc or {}).get("slots")  # alone, a job may fill its service's budget
         cmd = [sys.executable, "-m", "vexp", "run", "-b", j["bench"], "-p", j["protocol"], "-m", j["model"],
                "-s", j["split"]] + (["-j", str(threads)] if threads else [])
-        env = {**os.environ, "VEXP_SITE": self.ws.site.name, "VEXP_WORKSPACE": str(self.ws.root),
-               "PYTHONUNBUFFERED": "1",  # the job log is current, and a traceback is its last line
-               "PYTHONPATH": os.pathsep.join(filter(None, [str(Path(__file__).resolve().parents[1]),
-                                                            os.environ.get("PYTHONPATH")]))}
-        for k in (serving.ENDPOINTS_ENV, serving.INFLIGHT_DIR_ENV, serving.INFLIGHT_N_ENV):
-            env.pop(k, None)
+        env = self._env()
         if svc:
-            if (svc.get("endpoint") or {}).get("base_url"):
-                env[serving.ENDPOINTS_ENV] = json.dumps({j["model"]: svc["endpoint"]["base_url"]})
+            ep = svc.get("endpoint") or {}
+            if ep.get("base_urls") or ep.get("base_url"):  # several replicas: the job sends round robin
+                env[serving.ENDPOINTS_ENV] = json.dumps({j["model"]: ep.get("base_urls") or ep["base_url"]})
             if svc.get("slots"):
                 env[serving.INFLIGHT_DIR_ENV], env[serving.INFLIGHT_N_ENV] = svc["slots_dir"], str(svc["slots"])
         self.store.logs.mkdir(parents=True, exist_ok=True)
@@ -826,7 +953,60 @@ class Daemon:
             self.store.event("started", jid, pid=proc.pid, run_id=rid)
         self._emit(f"{jid} started (pid {proc.pid}): {rid}")
 
-    def _pick(self, st: dict) -> list[str]:
+    def _env(self) -> dict:
+        env = {**os.environ, "VEXP_SITE": self.ws.site.name, "VEXP_WORKSPACE": str(self.ws.root),
+               "PYTHONUNBUFFERED": "1",  # the job log is current, and a traceback is its last line
+               "PYTHONPATH": os.pathsep.join(filter(None, [str(Path(__file__).resolve().parents[1]),
+                                                            os.environ.get("PYTHONPATH")]))}
+        for k in (serving.ENDPOINTS_ENV, serving.INFLIGHT_DIR_ENV, serving.INFLIGHT_N_ENV):
+            env.pop(k, None)
+        return env
+
+    def _launch_script(self, j: dict) -> None:
+        jid = j["id"]
+        try:
+            info = script_check(self.ws, j["script"])
+            if info["blob"] != j.get("blob"):
+                raise ConfigError(f"{j['script']} changed since it was queued (blob {(j.get('blob') or '?')[:12]} -> "
+                                  f"{info['blob'][:12]}); `vexp queue add --script` it again to run the new version")
+            argv = info["argv0"] + check_args(j["args"])
+        except BaseException as e:  # ConfigError is a SystemExit: a job's problem, never the daemon's
+            if isinstance(e, KeyboardInterrupt):
+                raise
+            with self.store.edit() as st:
+                self._failed(st, st["jobs"][jid], f"before start: {e}")
+            return
+        devices = [str(g) for g in j.get("devices") or []]
+        env = {**self._env(), "VEXP_JOB": jid, "VEXP_STORAGE": str(self.ws.storage),
+               "CUDA_VISIBLE_DEVICES": ",".join(devices)}  # no GPU asked: none visible
+        self.store.logs.mkdir(parents=True, exist_ok=True)
+        fh = open(self.store.log_path(jid), "a")
+        fh.write(f"\n===== {now()} {jid} attempt {j.get('attempts', 0) + 1}: CUDA_VISIBLE_DEVICES="
+                 f"{','.join(devices)} {shlex.join([j['script'], *j['args']])} (commit {info['commit'][:10]})\n")
+        fh.flush()
+        proc = subprocess.Popen(argv, cwd=self.ws.root, env=env, stdout=fh, stderr=subprocess.STDOUT,
+                                stdin=subprocess.DEVNULL, start_new_session=True)
+        self.children[jid] = (proc, fh)
+        with self.store.edit() as st:
+            jj = st["jobs"][jid]
+            jj.update(pid=proc.pid, host=self.host, attempts=jj.get("attempts", 0) + 1)
+            self.store.event("started", jid, pid=proc.pid, kind="script", script=j["script"], args=j["args"],
+                             commit=info["commit"], devices=devices)
+        self._emit(f"{jid} started (pid {proc.pid}): {label(j)} on GPUs {','.join(devices) or 'none'}")
+
+    def _script_gpus(self, st: dict) -> list[int] | None:
+        """Idle GPU ids for script jobs, or None when unknown. Asked only when a queued script job needs GPUs."""
+        t = time.time()
+        if not any(is_script(j) and j.get("gpus", 0) > 0 and eligible(j, t) for j in st["jobs"].values()):
+            return []
+        idle = self._idle_gpus()
+        if idle is None and "idle-script" not in self._warned:
+            self._warned.add("idle-script")
+            self._emit("WARN cannot tell which GPUs are idle (no nvidia-smi and the backend has no idle_gpus): "
+                       "script jobs that need GPUs wait")
+        return idle
+
+    def _pick(self, st: dict, idle: list[int] | None = None) -> list[str]:
         running = [j for j in st["jobs"].values() if j["state"] == "running"]
         slots = self.cfg["max_jobs"] - len(running)
         gpus_free = None if self.ws.site.gpu_limit is None else self.ws.site.gpu_limit - sum(j.get("gpus", 0) for j in running)
@@ -843,6 +1023,9 @@ class Daemon:
         for r in running:
             if r.get("service"):
                 per_svc[r["service"]] = per_svc.get(r["service"], 0) + 1
+        held = {int(g) for v in self.services.values() for g in v["gpus"]}
+        taken = held | {int(g) for r in running for g in r.get("devices") or []}
+        avail = [g for g in (idle or []) if g not in taken]
         for pass_ in ((0, 1) if share else (1,)):
           for j in queue:
             if slots <= 0:
@@ -851,6 +1034,23 @@ class Daemon:
                 continue
             if gpus_free is not None and j.get("gpus", 0) > gpus_free:
                 continue  # a smaller job may still fit
+            if is_script(j):
+                n = j.get("gpus", 0)
+                # GPUs services hold count against gpu_limit too, and the job gets idle GPUs no one holds
+                if n and (len(avail) < n or (gpus_free is not None and n > gpus_free - len(held))):
+                    continue
+                if _key(j) in {_key(r) for r in running}:
+                    continue
+                j["devices"], avail = avail[:n], avail[n:]
+                j.pop("service", None)
+                j.update(state="running", started=now())
+                j.pop("finished", None)
+                running.append(j)
+                picked.append(j["id"])
+                slots -= 1
+                if gpus_free is not None:
+                    gpus_free -= n
+                continue
             busy = {_key(r) for r in running}
             if _key(j) in busy:
                 continue
@@ -889,7 +1089,7 @@ class Daemon:
                 j.pop("pid", None)
                 j.pop("cancel_requested", None)
                 self.store.event("cancelled", jid, done=done_count(self.ws, j["run_id"]), n=j.get("n_total"))
-            self._emit(f"{jid} cancelled; finished samples kept in {j['run_id']}")
+            self._emit(f"{jid} cancelled" + ("" if is_script(j) else f"; finished samples kept in {j['run_id']}"))
         if stop == "now":
             for jid in list(self.children):
                 self._kill(jid)
@@ -907,8 +1107,9 @@ class Daemon:
             self._services(self.store.read(), starting_allowed=not paused)
             self._publish_services()
         if not paused:
+            idle = self._script_gpus(self.store.read())
             with self.store.edit() as st:
-                picked = self._pick(st)
+                picked = self._pick(st, idle)
             for jid in picked:
                 self._launch(jid)
         return True
@@ -962,11 +1163,12 @@ def wait_job(ws: Workspace, ref: str, max_wait: float, poll: float = 15.0) -> in
     while True:
         j = job_of(Store(ws).read(), ref)
         if j["state"] in TERMINAL:
-            print(f"{j['id']} {j['state']}: {j['run_id']}")
+            print(f"{j['id']} {j['state']}: {label(j)}")
             return 1 if j["state"] == "failed" else 0
         if time.time() - t0 > max_wait:
             pr = progress(ws, j)
-            print(f"{j['id']} still {j['state']} ({pr['done']}/{pr['n']}) after {int(max_wait)}s; call again")
+            done = "" if is_script(j) else f" ({pr['done']}/{pr['n']})"
+            print(f"{j['id']} still {j['state']}{done} after {int(max_wait)}s; call again")
             return 3
         time.sleep(min(poll, max(0.05, max_wait / 4)))
 
@@ -975,5 +1177,5 @@ def is_job_ref(s: str) -> bool:
     return bool(JOB_RE.fullmatch(s))
 
 
-__all__ = ["Store", "Daemon", "add", "skip", "cancel", "requeue", "edit_priority", "set_flag", "ls", "show",
+__all__ = ["Store", "Daemon", "add", "add_script", "skip", "cancel", "requeue", "edit_priority", "set_flag", "ls", "show",
            "runlog_entry", "start_detached", "wait_job", "is_job_ref"]

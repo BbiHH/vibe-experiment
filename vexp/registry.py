@@ -25,10 +25,16 @@ SERVING: dict = {}
 _loaded: set = set()
 
 
+BUILTIN: set = set()  # (kind, name) of what vexp itself registers
+
+
 def _reg(table: dict, kind: str):
     def outer(name: str):
         def deco(fn):
             if name in table and table[name] is not fn:
+                if (kind, name) in BUILTIN:
+                    raise ValueError(f"{kind} {name!r} is built into vexp; register yours under another name "
+                                     f"and select that name in the config")
                 raise ValueError(f"{kind} {name!r} is already registered")
             table[name] = fn
             return fn
@@ -41,6 +47,15 @@ register_protocol = _reg(PROTOCOLS, "protocol")
 register_model_kind = _reg(MODEL_KINDS, "model kind")
 register_prepare = _reg(PREPARERS, "prepare step")  # fn(ws, spec, args) -> {"rows": n, "files": [...], ...}
 register_serving = _reg(SERVING, "serving backend")  # fn(ws) -> object with up / ready / down (serving.py)
+def register_builtin_serving(name: str):
+    """vexp's own serving backends (vllm_serving.py): a plugin may not take their name."""
+    def deco(fn):
+        register_serving(name)(fn)
+        BUILTIN.add(("serving backend", name))
+        return fn
+    return deco
+
+
 register_pre_job = _reg(PRE_JOB, "pre-job hook")   # fn(ws, job) -> None; raise to fail the job (`[queue] pre_job`)
 
 

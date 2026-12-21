@@ -21,10 +21,12 @@ settings = one service; same name with a different `max_pixels` = two services. 
 joins the model identity, since server settings change outputs.
 
 The workspace implements the service with a backend registered by `@register_serving("name")` and
-selected with `[queue] serving = "name"`; vexp ships no server code. The factory `fn(ws)` returns an
+selected with `[queue] serving = "name"`; vexp ships one built-in backend, `vllm` (vllm_serving.py). The
+factory `fn(ws)` returns an
 object with
     up(group, gpus)    start the group's service on these GPU ids (should return quickly)
-    ready(group)       None while starting; when ready, a dict, e.g. {"base_url": "http://host:port/v1"}
+    ready(group)       None while starting; when ready, a dict, e.g. {"base_url": "http://host:port/v1"};
+                       with several replicas also "base_urls": [...] (jobs send round robin)
     down(group)        stop it and free its GPUs
     idle_gpus()        optional: GPU ids nobody uses (default: `nvidia-smi`, GPUs with no process)
 where `group` is {"key", "model", "serve", "spec"} (spec = the model spec without private fields).

@@ -269,7 +269,8 @@ launch the next run. Agents and the researcher add, inspect, skip, cancel, reque
 jobs. Every action works with `--on <site>` (it runs in the site's checkout, against the site's
 storage). Use the queue for batch runs on a compute site; `vexp run` stays for small local runs.
 
-A **job** is one (bench, protocol, model, split): the unit `vexp run` resolves to one run id.
+A **job** is one (bench, protocol, model, split): the unit `vexp run` resolves to one run id, or a
+**script job** (below): one git-tracked script of the workspace with its arguments.
 States: `queued` → `running` → `done` | `failed` | `cancelled`; `queued` → `skipped` | `cancelled`.
 `done` means `vexp run` finished (exit 0, or 1 when a check FAILed and the run was written: see the
 `checks` column); `failed` means it could not run (configuration error, crash, failing pre-job hook,
@@ -284,6 +285,26 @@ resolve (bench, protocol, model, frozen split) and be confirmed (`vexp confirm`)
 phase, or nothing is added. A combination already queued or running is not added twice. Higher
 `--priority` runs first; equal priorities run in the order added. `-j` is passed to `vexp run -j`.
 `--gpus` is how many GPUs the job holds (default 0; see the daemon).
+
+`vexp queue add --script PATH [--gpus N] [--priority N] [--note TEXT] -- ARGS...` — a **script job**:
+training, checkpoint merging or any other step that should share the queue, `gpu_limit`, logs,
+retries, `skip` / `cancel` / `requeue` and the daemon with evaluation jobs. `PATH` is relative to the
+workspace and must be tracked by git with no uncommitted change (refused otherwise); the job records
+the path, the workspace commit and the script's blob id, and every event about it carries them. At
+launch the script is checked again: changed since `add` (another blob) or modified → the try fails
+(`add` it again to run the new version). It runs as `PATH ARGS...` when executable, else
+`bash PATH ...` for `.sh` and `python PATH ...` (vexp's interpreter) for `.py`, in the workspace, in its
+own process group, never through a shell: arguments arrive verbatim (each must be one line). The
+daemon sets `CUDA_VISIBLE_DEVICES` to `--gpus` GPU ids that are idle (the serving backend's
+`idle_gpus`, else `nvidia-smi`) and held by no service and no other job, within `gpu_limit` together
+with the GPUs services hold; with `--gpus 0` it is empty (no GPU visible). A job that does not fit
+waits; when idle GPUs cannot be told, script jobs that need GPUs wait (WARN in the daemon log). Running
+services are not drained for a script job, but while one waits no new service takes the GPUs it
+needs (at equal or higher priority). Also set: `VEXP_JOB`, `VEXP_SITE`, `VEXP_WORKSPACE`,
+`VEXP_STORAGE`. Exit 0 is `done`, anything else a failed try (retried up to `max_attempts`, like any
+job). Every try and `requeue` run the same command: the script resumes its own work (checkpoints).
+The same script with the same arguments is not queued twice. Pre-job hooks do not run for script
+jobs. `-b / -m / -s / -p / --plan / -j` cannot be combined with `--script`.
 
 `vexp queue ls [--all]` — the daemon's state (running / paused / stopping / not running) and one row
 per job: state, priority, its place in line, samples done / total, errors, elapsed, ETA (running jobs,
@@ -379,7 +400,48 @@ The daemon, each pass:
   `[queue] serve_timeout_s` (default 1800); `requeue` retries them.
 While paused, services with queued work stay up; no new service starts.
 
-**Backend.** The workspace implements serving (vexp ships no server code) with a plugin:
+**Built-in backend `vllm`.** `[queue] serving = "vllm"` serves `[serve]` models with vLLM, no plugin
+needed. Each service given G GPUs runs G // `tensor_parallel_size` replicas of
+`vllm serve <weights> --served-model-name <name> ... --host 127.0.0.1 --port <free port>`, each on its
+own GPUs (`CUDA_VISIBLE_DEVICES`), in a tmux session `vexp-serve-<storage tag>-<group key>-r<k>`, with
+its log in `<storage>/logs/serve-<model>-<key>-r<k>.log`. Ready = every replica's `/v1/models` lists
+the served name; a replica that exits fails the group's jobs with the last line of its log. Jobs get
+every replica's URL and send requests round robin (`kind = "openai"`). The sessions it started are
+recorded in `<storage>/serve/<key>.json`; `down` kills exactly those (never another tmux session or
+process). Idle GPUs: less than `idle_mib` MiB used and no compute process (`nvidia-smi`).
+
+What is served comes only from `[serve]`; every key is a vLLM setting or refused (no key is silently
+ignored):
+
+| `[serve]` key | vLLM |
+|---|---|
+| `weights` (required) | the model argument; absolute, or relative to the site's storage / `shared` root when it exists there, else passed as is (a Hub id) |
+| `served_model_name` | `--served-model-name` (default: the spec's `model`, else the model's file name; models sharing a `[serve]` table must use the same `model`) |
+| `dtype`, `max_model_len`, `gpu_memory_utilization`, `max_num_seqs`, `max_num_batched_tokens`, `revision`, `tokenizer`, `quantization`, `kv_cache_dtype`, `seed`, `generation_config` | `--dtype` ... (underscores become dashes) |
+| `limit_mm_per_prompt`, `mm_processor_kwargs` | as JSON, e.g. `limit_mm_per_prompt = {image = 4}` |
+| `chat_template` | `--chat-template`; a relative path is a file of the workspace |
+| `tensor_parallel_size` | `--tensor-parallel-size`, and GPUs per replica (default 1). A service given fewer GPUs fails to start |
+| `trust_remote_code`, `enforce_eager`, `enable_prefix_caching` | `true` adds the flag; `false` leaves vLLM's default |
+| `args = [...]` | any other flags, appended verbatim (no shell) |
+| `vllm_version` | not passed: `up` refuses unless `<vllm> --version` prints exactly this |
+
+All of `[serve]` is part of the model identity (run ids), so the vLLM version is pinned in results only
+through `vllm_version`. How vLLM is started is site configuration, so no path is in a model spec:
+
+```toml
+[sites.gpu.vllm]                           # optional; defaults shown commented
+executable = "/abs/path/env/bin/vllm"      # default `vllm` on PATH; or python = "/abs/path/env/bin/python"
+                                           # (runs `python -m vllm.entrypoints.cli.main`); not both
+env = {CPATH = "/abs/path/include", HF_HOME = "/abs/path/hf"}   # extra environment of every replica
+# port_start = 8000                        # first port tried; ports in use or recorded are skipped
+# idle_mib = 1024                          # a GPU using less memory (and no process) is idle
+```
+
+An absolute `executable` / `python` also puts its directory first on the replicas' `PATH`. A
+workspace plugin cannot register its own backend under the name `vllm` (a clear error); register it
+under another name and select that.
+
+**Backend plugins.** A workspace may implement serving itself with a plugin:
 
 ```python
 from vexp import register_serving
@@ -418,7 +480,7 @@ stop, daemon start / exit), `logs/<job>.log`, `daemon.log`.
 max_jobs = 1               # jobs run at once
 poll_s = 2                 # seconds between daemon passes (also the cancel latency)
 pre_job = []               # @register_pre_job hooks called before each job
-# serving = "my_vllm"      # @register_serving backend: the daemon starts / stops [serve] models' services
+# serving = "vllm"         # built-in vllm, or a @register_serving backend: the daemon starts / stops [serve] models' services
 # per_gpu_concurrency = 16 # model requests in flight per serving GPU, shared by the group's jobs
 # serve_timeout_s = 1800   # a service not ready by then fails its queued jobs
 max_attempts = 3           # tries per job before it stays failed
