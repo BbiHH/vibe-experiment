@@ -14,7 +14,7 @@ import sys
 import time
 from pathlib import Path
 
-from . import __version__, analysis, benches, checks, config, confirm, index, jobqueue, ladder, manifests, manual, models, records, remote, runner, scaffold, stats
+from . import __version__, analysis, assets, benches, checks, config, confirm, index, jobqueue, ladder, manifests, manual, models, records, remote, runner, scaffold, stats
 from .io import read_json
 from .registry import load_plugins
 
@@ -573,6 +573,30 @@ def cmd_queue(a):
     return 0
 
 
+def cmd_assets(a):
+    ws = _ws(a)
+    if a.action == "add":
+        if not a.hf or not a.kind:
+            raise config.ConfigError("assets add needs --hf <org>/<repo> and --kind dataset|model")
+        assets.add(ws, a.hf, a.kind, a.revision, a.name, _csv(a.used_by) if a.used_by else None,
+                   a.token_env, a.jobs, a.dry_run)
+        return 0
+    res = assets.check(ws, full=a.action == "check" and a.full)
+    if a.action == "ls":
+        reg = assets.load_registry(assets.shared_root(ws))
+        for k in assets.KINDS:
+            for n, e in sorted(reg[f"{k}s"].items()):
+                b = (e.get("sha256") or {}).get("bytes")
+                print(f"{k + 's/' + n:44s} {e.get('source', '?'):40s} {str(e.get('revision', '?'))[:8]}  "
+                      f"{(b or 0) / 1e9:7.2f} GB  used by {','.join(e.get('used_by', [])) or '-'}")
+        return 0
+    for v, key, msg in res:
+        print(f"{v:<5} {key}: {msg}")
+    worst = "FAIL" if any(v == "FAIL" for v, *_ in res) else ("WARN" if any(v == "WARN" for v, *_ in res) else "PASS")
+    print(f"{worst}  {len(res)} asset(s) in {assets.shared_root(ws)}")
+    return 1 if worst == "FAIL" else 0
+
+
 def cmd_fetch(a):
     ws = _ws(a)
     for d in remote.fetch(ws, a.site, a.runs):
@@ -739,6 +763,17 @@ def parser() -> argparse.ArgumentParser:
     q.add_argument("--title")
     q.add_argument("--who", default="agent")
     q.add_argument("--append", action="store_true")
+    p = add("assets", cmd_assets, "shared datasets / model weights: add (download at a pinned revision, add-only), ls, check")
+    p.add_argument("action", choices=["add", "ls", "check"])
+    p.add_argument("--hf", metavar="ORG/REPO", help="add: the Hugging Face repo")
+    p.add_argument("--kind", choices=list(assets.KINDS), help="add: dataset or model")
+    p.add_argument("--revision", help="add: branch, tag or commit (default main, pinned to its commit)")
+    p.add_argument("--name", help="add: name under <shared>/<kind>s/ (default <repo>@<rev8>)")
+    p.add_argument("--used-by", help="add: comma list of projects using it (default this workspace's project)")
+    p.add_argument("--token-env", default="HF_TOKEN", help="add: env var holding a token for gated repos")
+    p.add_argument("-j", "--jobs", type=int, default=4, help="add: parallel file downloads")
+    p.add_argument("--dry-run", action="store_true", help="add: list what would be downloaded")
+    p.add_argument("--full", action="store_true", help="check: re-hash every file (slow)")
     p = add("fetch", cmd_fetch, "copy named runs (run.json, predictions.jsonl) from a site to local storage")
     p.add_argument("site")
     p.add_argument("runs", nargs="+")
@@ -746,7 +781,7 @@ def parser() -> argparse.ArgumentParser:
 
 
 VERBS = ["init", "doctor", "list", "freeze", "budgets", "run", "runs", "table", "index", "query", "show", "cases", "compare",
-         "check", "log", "card", "new-bench", "new-model", "prepare", "preview", "manual", "adopt", "confirm", "gate", "rules", "skill", "wait", "fetch", "queue"]
+         "check", "log", "card", "new-bench", "new-model", "prepare", "preview", "manual", "adopt", "confirm", "gate", "rules", "skill", "wait", "fetch", "queue", "assets"]
 
 
 def main(argv: list[str] | None = None) -> int:

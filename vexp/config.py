@@ -77,7 +77,10 @@ class Workspace:
         return self.path("manifests")
 
     def write_roots(self) -> list[Path]:
-        return [self.root.resolve(), self.storage.resolve()]
+        roots = [self.root.resolve(), self.storage.resolve()]
+        if self.site.extra.get("shared"):  # add-only (`vexp assets add`)
+            roots.append(Path(os.path.expanduser(self.site.extra["shared"])))
+        return roots
 
     # ------------------------------------------------------------------ defaults
     @property
