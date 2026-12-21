@@ -241,19 +241,17 @@ it waits until that job reaches a final state: exit 0 for done / skipped / cance
 ## `assets`
 Datasets and model weights that several projects on a site share, downloaded once at a pinned
 revision and kept exactly as published (archives are not extracted). Switched on per site with
-`shared = "/abs/path"` in `[sites.<name>]`; the shared root is **add-only**: nothing in it is ever
-changed or removed by vexp.
+`shared = "/abs/path"` in `[sites.<name>]`; registered assets are never changed or removed by vexp.
 
 `vexp assets add --hf ORG/REPO --kind dataset|model [--revision REV] [--name NAME] [--used-by a,b]
 [--token-env HF_TOKEN] [-j 4] [--dry-run]` — resolve `REV` (default `main`) to its commit, download
-every file into the workspace's storage (`<storage>/assets/<kind>s/<name>`, resumable: run the same
-command again after an interruption), check each file against the Hub's record (LFS sha256, or the
-git blob id for small files), then hard-link the files into `<shared>/<kind>s/<name>` (default name
-`<repo>@<rev8>`; no second copy on disk), make the new directories read-only, write
-`<shared>/checksums/<kind>s__<name>.sha256` and register source, revision, path and checksums in
-`<shared>/ASSETS.json`. A mismatch adds nothing; an existing name at another revision is refused;
-the same name at the same revision is a no-op. Deleting a project's own copy later leaves the shared
-files intact. Long downloads: `vexp --on <site> --detach assets add ...`. `HF_ENDPOINT` selects a mirror;
+every file into `<shared>/.incoming/<kind>s/<name>` (resumable: run the same command again after an
+interruption), check each file against the Hub's record (LFS sha256, or the git blob id for small
+files), then rename it into `<shared>/<kind>s/<name>` (default name `<repo>@<rev8>`), make its files
+and directories read-only, write `<shared>/checksums/<kind>s__<name>.sha256` and register source,
+revision, path and checksums in `<shared>/ASSETS.json`. The workspace keeps no copy. A mismatch adds
+nothing (the download stays in `.incoming`); an existing name at another revision is refused; the same
+name at the same revision is a no-op. Long downloads: `vexp --on <site> --detach assets add ...`. `HF_ENDPOINT` selects a mirror;
 the token is sent only to the Hub host, never on redirects.
 
 `vexp assets ls` — one row per registered asset: name, source, revision, size, projects using it.

@@ -82,26 +82,25 @@ def _hub(monkeypatch, **kw):
     return h
 
 
-def test_add_dataset_hard_links_and_registers(ws, monkeypatch):
+def test_add_dataset_moves_into_shared_and_registers(ws, monkeypatch):
     w, shared = ws
     _hub(monkeypatch)
     e = assets.add(w, "org/Data", "dataset", log=lambda *_: None)
     name = f"Data@{SHA[:8]}"
     assert e["status"] == "added" and e["name"] == name
     dst = shared / "datasets" / name
-    src = w.storage_path("assets", "datasets", name)
     assert (dst / "data" / "big.bin").read_bytes() == BIG
-    assert os.stat(dst / "data" / "big.bin").st_ino == os.stat(src / "data" / "big.bin").st_ino
-    assert not os.access(dst, os.W_OK)
+    # one name only: no copy in the workspace's storage, nothing left in .incoming
+    assert os.stat(dst / "data" / "big.bin").st_nlink == 1
+    assert not w.storage_path("assets").exists()
+    assert not (shared / assets.INCOMING / "datasets" / name).exists()
+    assert not os.access(dst, os.W_OK) and not os.access(dst / "data" / "big.bin", os.W_OK)
     reg = json.loads((shared / "ASSETS.json").read_text())
     r = reg["datasets"][name]
     assert r["source"] == "org/Data" and r["revision"] == SHA and r["sha256"]["hf_lfs_match"] == 1
-    assert r["sha256"]["hf_blob_match"] == 1 and r["used_by"] == ["demo"]
+    assert r["sha256"]["hf_blob_match"] == 1 and r["used_by"] == ["demo"] and r["origin"] is None
     lines = (shared / "checksums" / f"datasets__{name}.sha256").read_text().splitlines()
     assert f"{hashlib.sha256(BIG).hexdigest()}  data/big.bin" in lines
-    # deleting the project's own copy leaves the shared files intact
-    os.unlink(src / "data" / "big.bin")
-    assert (dst / "data" / "big.bin").read_bytes() == BIG
     assert all(v == "PASS" for v, *_ in assets.check(w, full=True))
 
 
@@ -130,6 +129,7 @@ def test_mismatch_adds_nothing(ws, monkeypatch):
         assets.add(w, "org/Data", "dataset", log=lambda *_: None)
     assert not (shared / "datasets").exists() or not any((shared / "datasets").iterdir())
     assert not (shared / "ASSETS.json").exists()
+    assert (shared / assets.INCOMING / "datasets").is_dir()  # kept for a resumed attempt
 
 
 def test_add_only(ws, monkeypatch):

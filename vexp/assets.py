@@ -1,7 +1,7 @@
 """Shared assets: datasets and model weights downloaded once, at a pinned revision, kept as published
 and shared by every project on a site (`vexp assets ...`).
 
-Switched on per site with `shared = "/abs/path"` in `[sites.<name>]`. The shared root is **add-only**:
+Switched on per site with `shared = "/abs/path"` in `[sites.<name>]`. Registered assets are never changed by vexp:
 
     <shared>/ASSETS.json                 registry: one entry per asset (source, revision, path, checksums)
     <shared>/datasets/<name>/...         files exactly as published on the Hub
@@ -9,12 +9,15 @@ Switched on per site with `shared = "/abs/path"` in `[sites.<name>]`. The shared
     <shared>/checksums/<kind>__<name>.sha256
 
 `vexp assets add --hf <org>/<repo> --kind dataset|model` downloads every file of the repo at one commit
-into the workspace's own storage (`<storage>/assets/<kind>s/<name>`, resumable: partial files end in
-`.part`), checks each file against the Hub's own record (LFS sha256, or the git blob id for small
-files), then hard-links the files into the shared root (no second copy on disk), makes the new
-directories read-only, writes a sha256 list and registers the entry. An existing name or path is
-never changed; a mismatch adds nothing. A project that later deletes its own copy leaves the shared
-files intact (hard links are equal names for the same data).
+into `<shared>/.incoming/<kind>s/<name>` (resumable: partial files end in `.part`), checks each file
+against the Hub's own record (LFS sha256, or the git blob id for small files), then renames the
+directory into place (all or nothing), makes its files and directories read-only, writes a sha256
+list and registers the entry. The workspace keeps no copy: the shared path is the only name of the
+files. An existing name or path is never changed; a mismatch adds nothing (the download stays in
+`.incoming` for a resumed attempt).
+
+0.6.0 downloaded into the workspace's storage and hard-linked into the shared root; entries added
+that way keep `origin` (the workspace copy) in the registry.
 
 Extracted from binbench (minibench/assets.py `add_asset`, commit f5e377e) and made project-agnostic;
 the registry layout is the same, so registries written by either stay readable. Standard library only:
@@ -197,6 +200,18 @@ def _write_registry(root: Path, reg: dict) -> None:
     tmp.replace(p)
 
 
+INCOMING = ".incoming"
+
+
+def _read_only(top: Path) -> None:
+    """Drop write permission on every file and directory under `top` (deepest first)."""
+    for f in top.rglob("*"):
+        if f.is_file() and not f.is_symlink():
+            f.chmod(f.stat().st_mode & ~(stat.S_IWUSR | stat.S_IWGRP | stat.S_IWOTH))
+    for d in sorted([top, *[p for p in top.rglob("*") if p.is_dir()]], key=lambda p: -len(p.parts)):
+        d.chmod(d.stat().st_mode & ~(stat.S_IWUSR | stat.S_IWGRP | stat.S_IWOTH))
+
+
 def default_name(repo: str, sha: str) -> str:
     return f"{repo.split('/')[-1]}@{sha[:8]}"
 
@@ -222,8 +237,8 @@ def add(ws, repo: str, kind: str, revision: str | None = None, name: str | None 
         if (e.get("revision") or e.get("hf_commit")) == sha:
             log(f"[vexp] {kind}s/{name}: already registered at {sha[:8]}, nothing to do")
             return {"name": name, "status": "exists", **e}
-        raise ConfigError(f"{kind}s/{name} already exists in {root} (add-only): pick another --name")
-    src = ws.storage_path("assets", f"{kind}s", name)
+        raise ConfigError(f"{kind}s/{name} already exists in {root} (registered assets never change): pick another --name")
+    src = root / INCOMING / f"{kind}s" / name
     log(f"[vexp] {kind}s/{name} <- {repo}@{sha}: {len(files)} files, {total / 1e9:.2f} GB"
         + (" (dry run)" if dry_run else f", downloading to {src}"))
     if dry_run:
@@ -244,22 +259,15 @@ def add(ws, repo: str, kind: str, revision: str | None = None, name: str | None 
         if not ok:
             raise ConfigError(f"{f['path']}: does not match the Hub's checksum; nothing added")
         lines.append(f"{digest}  {f['path']}")
-    # hard-link into the shared root: build under a temporary name, then rename (all or nothing)
+    # move into place: same filesystem, one rename (all or nothing); the shared path is the only name
     (root / "checksums").mkdir(parents=True, exist_ok=True)
-    tmp = root / f"{kind}s" / f".{name}.adding"
-    if tmp.exists():
-        shutil.rmtree(tmp)
-    for f in files:
-        t = tmp / f["path"]
-        t.parent.mkdir(parents=True, exist_ok=True)
-        os.link(src / f["path"], t)
-    tmp.rename(dst)
-    for d in sorted([dst, *[p for p in dst.rglob("*") if p.is_dir()]], key=lambda p: -len(p.parts)):
-        d.chmod(d.stat().st_mode & ~(stat.S_IWUSR | stat.S_IWGRP | stat.S_IWOTH))
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    src.rename(dst)
+    _read_only(dst)
     ck = root / "checksums" / f"{kind}s__{name}.sha256"
     ck.write_text("\n".join(lines) + "\n")
     entry = {"source": repo, "revision": sha, "hf_commit": sha, "kind": kind, "path": str(dst),
-             "origin": str(src), "used_by": used_by or [ws.name], "added_by": f"vexp {__version__} (vexp assets add)",
+             "origin": None, "used_by": used_by or [ws.name], "added_by": f"vexp {__version__} (vexp assets add)",
              "sha256": {"list": str(ck), "files": len(files), "bytes": total,
                         "hf_lfs_match": sum(1 for f in files if f.get("sha256")),
                         "hf_blob_match": sum(1 for f in files if not f.get("sha256") and f.get("blob")),

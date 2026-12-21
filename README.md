@@ -590,6 +590,8 @@ Ideas, issues and PRs are very welcome.
 
 0.5.0: results index. `vexp index` keeps `<storage>/results.sqlite`, a derived, rebuildable index of the run records (incremental; run directories stay the source of truth); `vexp query` runs one read-only SQL query on it (views `latest`, `leaderboard`, `flips`; `mcnemar()`). `vexp table` reads it and now shows only the last finished run per bench, protocol, model, split and manifest version (`--all` for every run), with optional columns for means of per-sample counts (`--metrics`, `[table] metrics`). No metric, ladder or run-id change.
 
+0.6.1: `vexp assets add` downloads into `<shared>/.incoming` and renames into place; no copy in the workspace's storage, files read-only. No metric, ladder or run-id change.
+
 0.6.0: shared assets. `vexp assets add --hf <org>/<repo> --kind dataset|model` downloads a Hub repo as published at a pinned commit (standard library, resumable, every file checked against the Hub's LFS sha256 or git blob id), hard-links it into a site's add-only shared root (`shared = ...` in `[sites.<name>]`), makes the new directories read-only, writes a sha256 list and registers it in `<shared>/ASSETS.json`; `vexp assets ls` / `check [--full]`. Off without `shared`; no metric, ladder or run-id change.
 
 0.4.2: `vexp adopt`: after a model gets a `[serve]` table, its earlier runs count for the new identity (outputs reused) when the serving backend vouches run by run (`verify_adopt`) and the researcher confirms; recorded in `<storage>/adopted.toml`. No run-id change.
